@@ -64,6 +64,13 @@ type sessionMemberBody struct {
 	// email (operator ruling 2026-11-25): every reader agrees, and it outlives
 	// the window that sent it.
 	Emailed bool `json:"emailed"`
+	// The contact's grid and coordinates, as its own record gives them: the
+	// Map draws the Session's rows (W-0029 part 7, the operator's ruling 3,
+	// 2026-11-28). Left out when the record has none; a member with no
+	// location is still a member.
+	Gridsquare string `json:"gridsquare,omitempty"`
+	Lat        string `json:"lat,omitempty"`
+	Lon        string `json:"lon,omitempty"`
 }
 
 func memberBody(q types.Qso) sessionMemberBody {
@@ -71,7 +78,8 @@ func memberBody(q types.Qso) sessionMemberBody {
 		UUID: q.UUID, Revision: q.Revision,
 		Call: q.Call, QsoDate: q.QsoDate, TimeOn: q.TimeOn, Band: q.Band, Mode: q.Mode, Submode: q.Submode,
 		RstSent: q.RstSent, RstRcvd: q.RstRcvd, Name: q.Name, Country: q.Country, Comment: q.Comment,
-		Emailed: q.SmFwrdByEmailStatus == adif.YesString,
+		Emailed:    q.SmFwrdByEmailStatus == adif.YesString,
+		Gridsquare: q.Gridsquare, Lat: q.Lat, Lon: q.Lon,
 	}
 }
 

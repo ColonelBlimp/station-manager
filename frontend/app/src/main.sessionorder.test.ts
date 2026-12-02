@@ -5,7 +5,11 @@
 // recovery gate refuses its answer. The load's own read, made at the proof,
 // draws the session, and its contacts are read. If the first read's answer
 // comes last, every read the page needs has in fact answered; export and email
-// must end up free, not held as if a read had failed.
+// must end up free, not held as if a read had failed. The load's read was sent
+// after the opening, and what it draws answers every question counted when it
+// was sent, so it answers for it: export and email are free once it and the
+// contacts have answered, and the refused read's answer, when it comes, sends
+// nothing more (W-0029 part 7, codex-304, codex-305).
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { installDaemon, shellStream, type Daemon } from './test/mainHarness';
 import { _setReloadForTests, archivesState } from './lib/config/archives.svelte';
@@ -123,13 +127,19 @@ describe('main.ts: the event stream opens before the archive is proven', () => {
                 () => expect(session.qsos.map((q) => q.callsign)).toEqual(['G4FIRST']),
                 WAIT
             );
-            expect(session.behind).toBe(true); // the opening's own state check is still out
+            // The load's read answered for the opening: nothing waits for the
+            // opening's own read.
+            await vi.waitFor(() => expect(session.behind).toBe(false), WAIT);
+            expect(session.hold).toBe('');
+            expect(stateReads()).toBe(2);
 
             // The first read is answered last, and is refused: it was sent before the proof.
             answerFirstState();
 
-            await vi.waitFor(() => expect(session.behind).toBe(false), WAIT);
+            await vi.waitFor(() => expect(session.reading).toBe(false), WAIT);
+            expect(session.behind).toBe(false);
             expect(session.hold).toBe('');
+            expect(stateReads()).toBe(2); // and nothing more is read
         },
         TEST_LIMIT
     );

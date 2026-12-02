@@ -89,6 +89,11 @@ export interface SessionQso {
     comment: string;
     /** The contact's own record says it was forwarded by email (ruling 6). */
     emailed?: boolean;
+    /** Its grid and coordinates, as its record has them; absent when it has
+     *  none. The Map draws these rows (W-0029 part 7); the panel ignores them. */
+    gridsquare?: string;
+    lat?: string;
+    lon?: string;
 }
 
 /** One contact as the daemon's read gives it. */
@@ -106,6 +111,9 @@ export interface SessionRowLike {
     country: string;
     comment: string;
     emailed: boolean;
+    gridsquare?: string;
+    lat?: string;
+    lon?: string;
 }
 
 export type SessionRowsReadLike =
@@ -126,12 +134,19 @@ export interface DrawnSessionState {
     session: { id: string; openedAt: string; sittingStartedAt: string | null } | null;
 }
 
+/** How a read of the state ended: its answer was drawn; it was not (it failed,
+ *  or the gate refused its answer); or it was dropped because the event
+ *  stream's connection changed while it was out. */
+export type StateReadEnd = 'drawn' | 'undrawn' | 'dropped';
+
 export interface SessionPorts {
     readRows: () => Promise<SessionRowsReadLike>;
     /** Ask for the session's state to be read and drawn again. It settles when
-     *  that read has finished: true when it answered and its state was drawn,
-     *  false when it failed or drew nothing. */
-    readState: () => Promise<boolean>;
+     *  that read has finished, saying how it ended. What a drawn state answers
+     *  is not taken from here: the gate hands every state it draws to
+     *  sessionStateDrawn, with the count of questions when its request was
+     *  sent, whoever sent it (codex-305). */
+    readState: () => Promise<StateReadEnd>;
     /** The archive the page is bound to; null while none is proven. */
     archive: () => string | null;
 }
@@ -161,6 +176,29 @@ export const session: {
      *  on its way; the last one failed and nothing is being read; the event
      *  stream is down. '' when they are not behind. */
     hold: '' | 'reading' | 'failed' | 'stream';
+    /** The STATE could not be read, with or without a session shown: the page
+     *  learnt it may have changed (it was said to have; the stream reopened;
+     *  the rows answered for another session), a read sent since ended with
+     *  nothing drawn and nothing else reading, and no state has been drawn
+     *  since from a request sent after every question then open, whoever
+     *  sent it (codex-305). It stays while it is read again, until one is
+     *  (codex-304): a retry on its way does not make the last state drawn
+     *  known again. A failed ordinary read leaves the recovery gate clear, so
+     *  the state it shows is still the last one drawn: this says it may no
+     *  longer be. The Map, which has nothing else to show, says so (W-0029
+     *  part 7, codex-303). A read DROPPED because the event stream's
+     *  connection changed while it was out is not counted: the opening reads
+     *  again. One that fails during an outage is (codex-305). */
+    stateUnread: boolean;
+    /** The last read of the rows of the session shown failed, and none has
+     *  been drawn since. It stays while they are read again, until one is:
+     *  rows on screen are said to be possibly out of date until a read has
+     *  shown them current (codex-305). */
+    rowsUnread: boolean;
+    /** A read this module sent, of the state or of the rows, is on its way,
+     *  whether or not the event stream is up. What asks again waits for it
+     *  (the Map's "Try again"; codex-304). */
+    reading: boolean;
     /** Where a control sent from this window stands, as the recovery gate
      *  says: "out" from the moment it is sent until its outcome has been
      *  drawn; "unknown" when the page could not find out what it did and
@@ -177,6 +215,9 @@ export const session: {
     error: '',
     behind: false,
     hold: '',
+    stateUnread: false,
+    rowsUnread: false,
+    reading: false,
     control: '',
 });
 
@@ -188,6 +229,7 @@ let shown: { archiveId: string; sessionId: string; generation: number } | null =
 // drawn.
 let epoch = 0;
 let out = false; // a read is out
+let outAt = 0; // the count of changes (asks, below) when the read out was sent
 let again = false; // a change arrived while it was out
 // The things the page has learnt may have changed the rows, counted; and the
 // count a drawn read was SENT at. While the first is ahead, no read taken after
@@ -200,6 +242,9 @@ let asksRead = 0;
 // While the first is ahead, nothing sent since has said this workspace may act.
 let stateAsks = 0;
 let stateAsksRead = 0;
+// The count of state questions when session.stateUnread was last set: a state
+// drawn from a request sent at or after it answers what was then unread.
+let unreadAt = 0;
 // The event stream is open. False until it has opened for the first time, and
 // whenever it is down: changes cannot be announced then, so nothing read can
 // be known to be current until the stream is open and the reads are made again.
@@ -231,22 +276,20 @@ function mark(): void {
     else if (!streamUp) session.hold = 'stream';
     else if (out || stateReads > 0 || session.control === 'out') session.hold = 'reading';
     else session.hold = 'failed';
+    session.reading = out || stateReads > 0;
 }
 
-// Ask for the state to be read, and know while that read is on its way. A read
-// that answers and is drawn settles every state question known when it was
-// SENT; one that fails, or draws nothing, settles none.
-function readState(): Promise<boolean> {
-    if (ports === null) return Promise.resolve(false);
-    const sentAt = stateAsks;
+// Ask for the state to be read, and know while that read is on its way. What
+// a drawn state settles is decided where it is drawn (sessionStateDrawn): every
+// state question known when its request was SENT, whoever sent it.
+function readState(): Promise<StateReadEnd> {
+    if (ports === null) return Promise.resolve('undrawn');
     stateReads++;
     mark();
+    let end: StateReadEnd = 'undrawn';
     return ports
         .readState()
-        .then((drawn) => {
-            if (drawn) stateAsksRead = Math.max(stateAsksRead, sentAt);
-            return drawn;
-        })
+        .then((e) => (end = e))
         .finally(() => {
             stateReads--;
             const open = stateAsks > stateAsksRead;
@@ -259,6 +302,13 @@ function readState(): Promise<boolean> {
                 void readState();
             } else if (!open) {
                 stateAgain = false;
+            }
+            // Unread from the moment a read ends with a question still open
+            // and nothing reading. A read dropped for its connection did not
+            // fail: the stream changed, and its opening reads (codex-305).
+            if (open && stateReads === 0 && end !== 'dropped') {
+                session.stateUnread = true;
+                unreadAt = stateAsks;
             }
             mark();
         });
@@ -353,19 +403,40 @@ function toRow(m: SessionRowLike): SessionQso {
         country: m.country,
         comment: m.comment,
         emailed: m.emailed,
+        ...(m.gridsquare !== undefined ? { gridsquare: m.gridsquare } : {}),
+        ...(m.lat !== undefined ? { lat: m.lat } : {}),
+        ...(m.lon !== undefined ? { lon: m.lon } : {}),
     };
+}
+
+/**
+ * How many times the page has learnt the session's state may have changed. The
+ * recovery gate notes it as it sends each request, and hands it back with the
+ * state drawn from that request (its stateQuestions port; codex-305).
+ */
+export function sessionStateQuestions(): number {
+    return stateAsks;
 }
 
 /**
  * The recovery gate has drawn a state (its rule has already refused one of
  * another archive, or older than the one shown). The session shown follows it.
+ * `questionsWhenSent` is what sessionStateQuestions said when the request it
+ * came from was sent: the state answers every question counted by then,
+ * whether the Session sent that request or the gate did (the read that decides
+ * two answers in doubt, a read for the question's count, an answer). A
+ * question counted after it was sent stays open until a read of its own is
+ * drawn (codex-305).
  */
-export function sessionStateDrawn(state: DrawnSessionState): void {
+export function sessionStateDrawn(state: DrawnSessionState, questionsWhenSent = 0): void {
+    stateAsksRead = Math.max(stateAsksRead, questionsWhenSent);
+    if (questionsWhenSent >= unreadAt) session.stateUnread = false;
     session.state = state.state;
     const open = state.state === 'open' ? state.session : null;
     if (open === null) {
         shown = null;
         epoch++;
+        out = false; // the read that was out is given up
         again = false;
         session.qsos = [];
         session.sessionId = null;
@@ -373,6 +444,7 @@ export function sessionStateDrawn(state: DrawnSessionState): void {
         session.sittingStartedAt = null;
         session.rows = 'none';
         session.error = '';
+        session.rowsUnread = false;
         asksRead = asks; // no session shown: there are no rows to be behind
         mark();
         return;
@@ -401,16 +473,17 @@ export function sessionStateDrawn(state: DrawnSessionState): void {
     session.qsos = [];
     session.rows = 'loading';
     session.error = '';
+    session.rowsUnread = false;
     asks++; // nothing of this session has been read yet
     disagreed = false;
     settleState();
     readAfresh();
 }
 
-// A state question left open, with no read of the state on its way: ask. The
-// gate draws states the Session did not ask for (the load's read, "Try again",
-// the answer to the recovery question), and such a draw does not settle a
-// check that failed earlier: it may be of a read sent before it.
+// A state question left open, with no read of the state on its way: ask. A
+// state drawn answers only the questions counted when its request was sent,
+// whoever sent it; one counted after that, or whose read failed and was not
+// answered by any drawn since, is asked again here.
 function settleState(): void {
     if (stateAsks <= stateAsksRead) return;
     if (stateReads === 0) void readState();
@@ -429,10 +502,15 @@ function readAfresh(): void {
 async function read(): Promise<void> {
     if (ports === null || shown === null) return;
     if (out) {
-        again = true;
+        // Another read is needed only for a change counted since the one out
+        // was sent: that one answers for everything counted before it (a state
+        // drawn unchanged asks for the rows again, and the read out may already
+        // be the one it asks for; codex-303, counted request by request).
+        if (asks > outAt) again = true;
         return;
     }
     out = true;
+    outAt = asks;
     mark();
     const sentEpoch = epoch;
     const sentFor = ports.archive();
@@ -448,6 +526,9 @@ async function read(): Promise<void> {
     if (draw(answer, sentFor)) {
         // This read was taken after everything counted when it was sent.
         asksRead = Math.max(asksRead, sentAtAsks);
+        session.rowsUnread = false;
+    } else if (answer.kind === 'error') {
+        session.rowsUnread = true;
     }
     mark();
     if (again) {
@@ -628,8 +709,12 @@ export function _resetSessionForTests(opts: { streamOpen?: boolean } = {}): void
     streamUp = opts.streamOpen ?? true;
     stateAsks = 0;
     stateAsksRead = 0;
+    unreadAt = 0;
+    session.stateUnread = false;
+    session.rowsUnread = false;
     forget();
     out = false;
+    outAt = 0;
     asks = 0;
     asksRead = 0;
     stateReads = 0;

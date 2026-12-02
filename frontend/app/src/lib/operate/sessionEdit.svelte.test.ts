@@ -116,7 +116,7 @@ describe('sessionEdit.save', () => {
                     members: held.rows,
                 });
             },
-            readState: () => Promise.resolve(true),
+            readState: () => Promise.resolve('drawn' as const),
             archive: () => TEST_ARCHIVE,
         });
         sessionStateDrawn({
@@ -184,7 +184,7 @@ describe('sessionEdit.save', () => {
                     sessionId: NEXT,
                     members: [],
                 }),
-            readState: () => Promise.resolve(true),
+            readState: () => Promise.resolve('drawn' as const),
             archive: () => TEST_ARCHIVE,
         });
         sessionStateDrawn({

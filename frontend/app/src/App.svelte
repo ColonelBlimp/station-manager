@@ -98,7 +98,7 @@
     // it does under the first-run card: the title follows the gate instead.
     $effect(() => {
         let view = titles[router.view];
-        if (setupGateOpen()) view = 'Welcome';
+        if (setupGateOpen() && router.view !== 'map') view = 'Welcome';
         else if (recoveryOwnsWindow()) view = 'Session';
         document.title = computeTitle(view, isDevDaemon());
     });
@@ -111,8 +111,9 @@
     }
 </script>
 
-<!-- First-run gate: every logbook-backed surface (map tab included) 404s
-     until setup seeds the default logbook, so the gate sits above the router.
+<!-- First-run gate: every logbook-backed surface 404s until setup seeds the
+     default logbook, so the gate sits above the router. Not over the Map (W-0029
+     part 7, D1): it reads only the session, whose state says setup is pending.
      'loading' renders nothing — the boot /v1/config fetch settles in tens of
      ms on localhost, and holding blank beats flashing the shell at a fresh
      install. A daemon outage resolves to 'complete' (fail-soft shell), never
@@ -128,7 +129,7 @@
 <div inert={archivesState.switchUnresolved}>
     {#if setup.status === 'loading'}
         <Toasts />
-    {:else if setupGateOpen()}
+    {:else if setupGateOpen() && router.view !== 'map'}
         <!-- The setup card replaces the shell, so a default-change gate's
              recovery control must show here too (W-0024 slice 5b). -->
         <DefaultChangeBanner />
@@ -146,6 +147,9 @@
         <RecoveryCard />
         <Toasts />
     {:else if router.view === 'map'}
+        <!-- In a first run too, with no setup card and so no way into Settings and
+         the shell: the Map says what the session's state says, and follows it
+         when setup is finished in the main window (codex-303). -->
         <!-- Full-window, no shell chrome: the map opens in its OWN tab (second
          monitor) from the Session tile, so sidebar/header would be dead
          weight here. Lazy import = its own chunk (ADR 0044 code-splitting):

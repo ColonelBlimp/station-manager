@@ -9,6 +9,17 @@
     import { armTx, ft8State } from '../operate/ft8.svelte';
     import { rig, toggleTune } from '../operate/rig.svelte';
     import { toasts } from '../ui/toasts.svelte';
+    import { router } from '../router.svelte';
+    import { MAP_WORDS } from '../map/mapWords';
+
+    // The Map is a window into the session and offers no control (W-0029 part
+    // 7, D2; the operator's ruling 4 of 2026-11-28). Each window checks the
+    // archive for itself, so the Map can be gated while the main window is not;
+    // there the gate offers "Reload now" and nothing else. The stops stay in the
+    // main window's gate, offered when that window is itself gated and knows of
+    // an armed run or a tune. By role, not by the flags: a Map page opens
+    // neither the rig stream nor FT8's, but that is not what keeps them out.
+    const offersStops = $derived(router.view !== 'map');
 
     // The STOP paths stay reachable through the gate (review P1): an unproven
     // binding does not mean the daemon stopped — an FT8 run or a tune carrier can
@@ -75,8 +86,14 @@
                 {archivesState.switchDetail}
             </p>
             <p class="mt-2 text-sm text-muted">
-                Logging and transmitting are paused so nothing lands in the wrong archive. Reload to
-                continue on the archive the daemon is serving.
+                {#if offersStops}
+                    Logging and transmitting are paused so nothing lands in the wrong archive.
+                    Reload to continue on the archive the daemon is serving.
+                {:else}
+                    <!-- Only this Map's check failed: the main window may be logging
+                         and transmitting as it should (codex-303). -->
+                    {MAP_WORDS.archiveGate}
+                {/if}
             </p>
             {#if stopNote}
                 <p class="mt-2 text-sm text-ink" role="status" data-testid="stop-note">
@@ -91,7 +108,7 @@
                     bind:this={reloadButton}
                     onclick={reloadNow}>Reload now</button
                 >
-                {#if ft8State.tx.armed}
+                {#if offersStops && ft8State.tx.armed}
                     <button
                         type="button"
                         class="btn"
@@ -99,7 +116,7 @@
                         onclick={() => void disableTx()}>Disable FT8 TX</button
                     >
                 {/if}
-                {#if rig.tuneActive}
+                {#if offersStops && rig.tuneActive}
                     <button
                         type="button"
                         class="btn"

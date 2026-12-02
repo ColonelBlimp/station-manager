@@ -15,6 +15,7 @@ vi.mock('../api/qso-patch', () => ({
 import SessionPanel from './SessionPanel.svelte';
 import {
     sessionStateDrawn,
+    sessionStateQuestions,
     setSessionPorts,
     _resetSessionForTests,
     type SessionRowsReadLike,
@@ -24,6 +25,7 @@ import { TEST_ARCHIVE } from '../../test/archive';
 import { sessionContactStored } from './session.svelte';
 import {
     readSessionState,
+    readSessionStateToItsEnd,
     setRecoveryPorts,
     _resetRecoveryForTests,
     type SessionReadLike,
@@ -403,7 +405,7 @@ describe('SessionPanel states', () => {
                 answer === null
                     ? new Promise<SessionRowsReadLike>(() => {})
                     : Promise.resolve(answer),
-            readState: () => Promise.resolve(true),
+            readState: () => Promise.resolve('drawn' as const),
             archive: () => TEST_ARCHIVE,
         });
         sessionStateDrawn({
@@ -536,10 +538,11 @@ describe('SessionPanel through the recovery gate, after a read has failed', () =
             answer: () => Promise.resolve({ kind: 'failed', message: 'not used' }),
             archive: () => TEST_ARCHIVE,
             drawn: sessionStateDrawn,
+            stateQuestions: sessionStateQuestions,
         });
         setSessionPorts({
             readRows: () => Promise.resolve(rows.shift() ?? failed),
-            readState: readSessionState,
+            readState: readSessionStateToItsEnd,
             archive: () => TEST_ARCHIVE,
         });
     });
@@ -589,7 +592,7 @@ describe('SessionPanel start line across midnight UTC', () => {
         _resetDaemonClockForTests();
         setSessionPorts({
             readRows: () => new Promise(() => {}),
-            readState: () => Promise.resolve(true),
+            readState: () => Promise.resolve('drawn' as const),
             archive: () => TEST_ARCHIVE,
         });
         sessionStateDrawn({
@@ -618,7 +621,7 @@ describe('SessionPanel start line across midnight UTC', () => {
         noteDaemonDate(new Date(Date.parse('2026-11-25T23:58:00Z')).toUTCString());
         setSessionPorts({
             readRows: () => new Promise(() => {}),
-            readState: () => Promise.resolve(true),
+            readState: () => Promise.resolve('drawn' as const),
             archive: () => TEST_ARCHIVE,
         });
         sessionStateDrawn({
@@ -661,7 +664,7 @@ describe('SessionPanel controls', () => {
         });
         setSessionPorts({
             readRows: () => new Promise(() => {}),
-            readState: () => Promise.resolve(true),
+            readState: () => Promise.resolve('drawn' as const),
             archive: () => TEST_ARCHIVE,
         });
     });

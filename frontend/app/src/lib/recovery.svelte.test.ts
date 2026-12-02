@@ -3,6 +3,7 @@ import {
     recovery,
     recoveryGate,
     readSessionState,
+    readSessionStateToItsEnd,
     sessionArchiveProven,
     answerRecovery,
     recoveryContactDeleted,
@@ -525,6 +526,100 @@ describe('each state drawn is handed on, and no state refused is', () => {
         await readSessionState();
 
         expect(handed).toEqual([]);
+    });
+});
+
+// codex-305: the Session counts the times the page learnt the state may have
+// changed. Each request notes that count as it is SENT, a read or an answer,
+// whoever sent it, and the state drawn from it is handed on with it: that state
+// answers every question counted by then and none counted later.
+describe('each state handed on carries the count of questions noted when its request was sent', () => {
+    let questions: number;
+    let carried: Array<[string, number]>;
+
+    beforeEach(() => {
+        questions = 0;
+        carried = [];
+        setRecoveryPorts({
+            drawn: (state, questionsWhenSent) => carried.push([state.state, questionsWhenSent]),
+            stateQuestions: () => questions,
+            read: () => {
+                const next = reads.shift();
+                if (next === undefined) throw new Error('the test queued no read');
+                return Promise.resolve(next);
+            },
+            answer: () => {
+                const next = answers.shift();
+                if (next === undefined) throw new Error('the test queued no answer');
+                return Promise.resolve(next);
+            },
+            archive: () => bound,
+        });
+    });
+
+    it('a read: the count when it was sent, not when it was drawn', async () => {
+        const answer = deferred<SessionReadLike>();
+        reads.push(answer.promise);
+        questions = 3;
+        const reading = readSessionState();
+        questions = 5; // asked after the read was sent
+        answer.resolve(ok(question(4)));
+        await reading;
+        expect(carried).toEqual([['recovery_pending', 3]]);
+    });
+
+    it('an answer: the count when it was sent', async () => {
+        reads.push(ok(question(4)));
+        await readSessionState();
+        const reply = deferred<SessionAnswerLike>();
+        answers.push(reply.promise);
+        questions = 7;
+        const answering = answerRecovery('continue');
+        questions = 8;
+        reply.resolve({ kind: 'applied', state: held(5) });
+        await answering;
+        expect(carried).toEqual([
+            ['recovery_pending', 0],
+            ['open', 7],
+        ]);
+    });
+
+    it("the gate's own read, the one that decides two answers in doubt: the count when IT was sent", async () => {
+        const first = deferred<SessionReadLike>();
+        const second = deferred<SessionReadLike>();
+        const deciding = deferred<SessionReadLike>();
+        // The shown state, drawn before the overlap; then the three reads.
+        reads.push(ok(held(4)), first.promise, second.promise, deciding.promise);
+        await readSessionState();
+        questions = 1;
+        const a = readSessionState();
+        questions = 2;
+        const b = readSessionState();
+        first.resolve(ok(question(4)));
+        await a;
+        second.resolve(ok(held(4)));
+        await b; // in doubt and disagreeing: the gate sends its own read now
+        questions = 3; // a question counted after it was sent
+        deciding.resolve(ok(question(4)));
+        await flushPromises();
+        expect(carried).toEqual([
+            ['open', 0],
+            ['recovery_pending', 1],
+            ['recovery_pending', 2],
+        ]);
+    });
+
+    it('says how a read ended: drawn, not drawn, or dropped for its connection', async () => {
+        reads.push(ok(held(5)));
+        expect(await readSessionStateToItsEnd()).toBe('drawn');
+        reads.push(failed);
+        expect(await readSessionStateToItsEnd()).toBe('undrawn');
+        const late = deferred<SessionReadLike>();
+        reads.push(late.promise);
+        const reading = readSessionStateToItsEnd();
+        recoveryStreamLost();
+        late.resolve(failed);
+        expect(await reading).toBe('dropped');
     });
 });
 

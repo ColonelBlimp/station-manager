@@ -16,6 +16,7 @@ import {
     sessionStreamReopened,
     setSessionPorts,
     sessionStateDrawn,
+    sessionStateQuestions,
     _resetSessionForTests,
     type SessionQso,
     type SessionRowLike,
@@ -63,6 +64,13 @@ const daemonRow = (uuid: string, emailed = false): SessionRowLike => ({
     comment: '',
     emailed,
 });
+// The session these tests show, as every read of the state draws it.
+const SAME_STATE = {
+    archiveId: TEST_ARCHIVE,
+    generation: 4,
+    state: 'open' as const,
+    session: { id: SESSION, openedAt: '2026-11-25T09:15:00Z', sittingStartedAt: null },
+};
 async function daemonSession(held: {
     rows: SessionRowLike[];
     /** When set, each read of the rows waits for it before answering. */
@@ -90,19 +98,19 @@ async function daemonSession(held: {
                 members: held.rows,
             });
         },
+        // As the recovery gate does: the count of questions is noted as the
+        // read is sent, and a state drawn from it is handed back with it.
         readState: async () => {
             held.stateReads = (held.stateReads ?? 0) + 1;
+            const questionsWhenSent = sessionStateQuestions();
             if (held.state) await held.state;
-            return held.stateFails !== true;
+            if (held.stateFails === true) return 'undrawn';
+            sessionStateDrawn(SAME_STATE, questionsWhenSent);
+            return 'drawn';
         },
         archive: () => TEST_ARCHIVE,
     });
-    sessionStateDrawn({
-        archiveId: TEST_ARCHIVE,
-        generation: 4,
-        state: 'open',
-        session: { id: SESSION, openedAt: '2026-11-25T09:15:00Z', sittingStartedAt: null },
-    });
+    sessionStateDrawn(SAME_STATE);
     await flush();
     return () => reads;
 }

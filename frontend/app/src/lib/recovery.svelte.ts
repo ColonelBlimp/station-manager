@@ -152,8 +152,17 @@ export interface RecoveryPorts {
     archive: () => string | null;
     /** Told each state this gate draws, and no state it refuses (W-0029 part
      *  6): the Session the workspace shows follows the same one rule, so the
-     *  panel can never be of a state the gate did not draw. */
-    drawn?: (state: SessionStateLike) => void;
+     *  panel can never be of a state the gate did not draw. With it, what
+     *  `stateQuestions` said when the request it came from was SENT. */
+    drawn?: (state: SessionStateLike, questionsWhenSent: number) => void;
+    /** How many times the page has learnt the session's state may have
+     *  changed (the Session counts them). Noted as each request is sent, a
+     *  read or an answer, whoever sent it, and handed back with the state
+     *  drawn from it: that state answers every one counted by then. The read
+     *  that decides two answers in doubt is this gate's own, and it answers
+     *  the Session's questions as much as the Session's own reads do
+     *  (codex-305). */
+    stateQuestions?: () => number;
     /** Told when a read sent with an archive proven is answered for ANOTHER
      *  archive: what starts the page's own archive check. */
     otherArchive?: (archiveId: string) => void;
@@ -303,8 +312,9 @@ export function recoveryGate(): 'loading' | 'question' | 'unreadable' | null {
 // take is the one rule (E5): every answer, from a read, an applied answer or a
 // stale refusal, comes through it. It reports whether the state was drawn.
 // `sentAs` is the number the request took when it was sent, `arrivalsWhenSent`
-// the count of arrivals then, and `changesWhenSent` the count of membership
-// changes heard of by then.
+// the count of arrivals then, `changesWhenSent` the count of membership
+// changes heard of by then, and `questionsWhenSent` what the `stateQuestions`
+// port said then.
 //
 // `oldLink` is true for an ANSWER to the question that was sent before the
 // connection changed (a read like that is dropped before it gets here). Its
@@ -316,6 +326,7 @@ function take(
     sentAs: number,
     arrivalsWhenSent: number,
     changesWhenSent: number,
+    questionsWhenSent: number,
     oldLink = false
 ): boolean {
     const bound = ports?.archive() ?? null;
@@ -347,7 +358,7 @@ function take(
         return false;
     }
     if (!kept) return false;
-    show(state, changesWhenSent);
+    show(state, changesWhenSent, questionsWhenSent);
     return true;
 }
 
@@ -377,7 +388,7 @@ function noteOrder(doubt: boolean, disagrees: boolean, oldLink: boolean): void {
     else if (!doubt) torn = false;
 }
 
-function show(state: SessionStateLike, changesWhenSent: number): void {
+function show(state: SessionStateLike, changesWhenSent: number, questionsWhenSent: number): void {
     draws++;
     // A state drawn is one sent after any failure (none from before is drawn):
     // the session is known again. And what went wrong with a control is said
@@ -387,7 +398,7 @@ function show(state: SessionStateLike, changesWhenSent: number): void {
     recovery.unreadError = '';
     if (!recovery.answering && state.generation !== recovery.generation) recovery.controlError = '';
     recovery.generation = state.generation;
-    ports?.drawn?.(state);
+    ports?.drawn?.(state, questionsWhenSent);
     if (state.state === 'recovery_pending' && state.session !== null) {
         // The daemon took the count at some time AFTER this request was sent.
         // A contact stored or deleted that the page heard of since the request
@@ -524,7 +535,7 @@ function notRead(message?: string): void {
 
 // How a read ended: its answer was drawn; it was not (it failed, or was refused
 // or set aside or withheld); or it was dropped for its connection.
-type ReadEnd = 'drawn' | 'undrawn' | 'dropped';
+export type ReadEnd = 'drawn' | 'undrawn' | 'dropped';
 
 async function readOnce(
     p: RecoveryPorts,
@@ -535,6 +546,7 @@ async function readOnce(
     const drawsWhenSent = draws;
     const arrivalsWhenSent = arrivals;
     const changesWhenSent = changes;
+    const questionsWhenSent = p.stateQuestions?.() ?? 0;
     // What a read may draw is decided by when it was SENT, not by what is bound
     // when it returns (codex-228). One sent with no archive proven draws
     // nothing, even if it comes back after the proof and for that very
@@ -564,7 +576,13 @@ async function readOnce(
             return 'undrawn';
         }
         if (beforeFailure) return 'undrawn';
-        const drawnNow = take(out.state, sentAs, arrivalsWhenSent, changesWhenSent);
+        const drawnNow = take(
+            out.state,
+            sentAs,
+            arrivalsWhenSent,
+            changesWhenSent,
+            questionsWhenSent
+        );
         if (drawnNow && !uncertain) recovery.error = '';
         return drawnNow ? 'drawn' : 'undrawn';
     }
@@ -584,18 +602,33 @@ async function readOnce(
 /**
  * Read the session's state and draw it: at the load, when the event stream
  * opens or reopens, on an operating_session.changed event, and for "try
- * again". No timer calls it. It resolves to whether the answer was drawn,
- * which is what the Session waits for before it lets export and email act.
+ * again". No timer calls it. It resolves to whether the answer was drawn.
+ * What a drawn state answers for the Session is handed to it with the state
+ * (the `drawn` port), not taken from this.
  */
 export function readSessionState(): Promise<boolean> {
     return read(false);
 }
 
 /**
+ * The same read, saying how it ended (the Session's port): its answer was
+ * drawn; it was not; or it was dropped because the event stream's connection
+ * changed while it was out. A dropped read did not fail: whatever the daemon
+ * answered says nothing now, and the opening reads again. One sent during an
+ * outage that fails has failed (codex-305).
+ */
+export function readSessionStateToItsEnd(): Promise<ReadEnd> {
+    return readToItsEnd(false);
+}
+
+/**
  * The boot has proven which archive the page is bound to (main.ts calls this
  * when the boot's bracket of identity reads has settled). Until now nothing has
  * been drawn, and nothing read before now is used: the state is read, and the
- * workspace stays withheld until it is known. This is the load's read.
+ * workspace stays withheld until it is known. This is the load's read. What it
+ * draws answers every question the Session had counted when it was sent (the
+ * `drawn` port), so it answers for an event stream that opened before the
+ * proof, whose read was refused (codex-304, codex-305).
  */
 export function sessionArchiveProven(): Promise<boolean> {
     return read(false);
@@ -706,6 +739,7 @@ async function send(
     const sentAs = ++asked;
     const arrivalsWhenSent = arrivals;
     const changesWhenSent = changes;
+    const questionsWhenSent = p.stateQuestions?.() ?? 0;
     const linkWhenSent = links;
     const out = await p.answer(answer, generation, sessionId);
     const oldLink = linkWhenSent !== links;
@@ -715,7 +749,7 @@ async function send(
     const notKnown = fromWorkspace && oldLink;
     if ((out.kind === 'applied' || out.kind === 'stale') && !notKnown) {
         standing(false, recovery.unknown);
-        take(out.state, sentAs, arrivalsWhenSent, changesWhenSent, oldLink);
+        take(out.state, sentAs, arrivalsWhenSent, changesWhenSent, questionsWhenSent, oldLink);
         if (fromWorkspace && out.kind === 'stale') recovery.controlError = CONTROL_STALE;
         settle();
         return out.kind;

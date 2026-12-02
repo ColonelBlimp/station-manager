@@ -180,6 +180,11 @@ export interface SessionMember {
     comment: string;
     /** The contact's own record says it was forwarded by email. */
     emailed: boolean;
+    /** The contact's grid and coordinates, as its record has them; absent when
+     *  it has none (W-0029 part 7: the Map draws these rows). */
+    gridsquare?: string;
+    lat?: string;
+    lon?: string;
 }
 
 export type SessionMembersRead =
@@ -210,7 +215,11 @@ function parseMember(v: unknown): SessionMember | null {
     if (!isUuidV7(v.uuid) || typeof v.emailed !== 'boolean') return null;
     for (const k of MEMBER_TEXT) if (typeof v[k] !== 'string') return null;
     if (v.submode !== undefined && typeof v.submode !== 'string') return null;
+    // A location is optional, but a location that is there and not text is a
+    // member this page cannot read, never a member without one.
+    for (const k of LOCATION) if (v[k] !== undefined && typeof v[k] !== 'string') return null;
     const text = v as Record<(typeof MEMBER_TEXT)[number], string>;
+    const place = v as Partial<Record<(typeof LOCATION)[number], string>>;
     return {
         uuid: v.uuid,
         call: text.call,
@@ -224,8 +233,13 @@ function parseMember(v: unknown): SessionMember | null {
         country: text.country,
         comment: text.comment,
         emailed: v.emailed,
+        ...(place.gridsquare !== undefined ? { gridsquare: place.gridsquare } : {}),
+        ...(place.lat !== undefined ? { lat: place.lat } : {}),
+        ...(place.lon !== undefined ? { lon: place.lon } : {}),
     };
 }
+
+const LOCATION = ['gridsquare', 'lat', 'lon'] as const;
 
 const UNREADABLE_ROWS = 'The daemon answered with session contacts this page cannot read.';
 

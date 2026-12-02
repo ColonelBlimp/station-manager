@@ -93,7 +93,7 @@ beforeEach(() => {
     answers = [];
     setSessionPorts({
         readRows: () => new Promise(() => {}),
-        readState: () => Promise.resolve(true),
+        readState: () => Promise.resolve('drawn' as const),
         archive: () => TEST_ARCHIVE,
     });
     setContinuePorts({

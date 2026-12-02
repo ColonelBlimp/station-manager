@@ -289,6 +289,44 @@ describe('fetchSessionMembers', () => {
         });
     });
 
+    // W-0029 part 7 (the operator's ruling 3, 2026-11-28): the Map draws the
+    // Session's rows, so a member carries the contact's grid and coordinates
+    // when its record has them. A member with none is still a member.
+    it("carries a member's grid and coordinates, and reads a member with none as a member", async () => {
+        stub(
+            200,
+            answer([
+                member(U2, { gridsquare: 'IO91WM', lat: '51.520833', lon: '-0.125000' }),
+                member(U1),
+            ])
+        );
+        const out = await fetchSessionMembers();
+        expect(out.kind).toBe('ok');
+        if (out.kind !== 'ok') return;
+        expect(out.members).toHaveLength(2);
+        expect(out.members[0]).toMatchObject({
+            uuid: U2,
+            gridsquare: 'IO91WM',
+            lat: '51.520833',
+            lon: '-0.125000',
+        });
+        expect(out.members[1].uuid).toBe(U1);
+        expect(out.members[1].gridsquare).toBeUndefined();
+        expect(out.members[1].lat).toBeUndefined();
+        expect(out.members[1].lon).toBeUndefined();
+    });
+
+    it.each(['gridsquare', 'lat', 'lon'])(
+        'a member whose %s is not text is unreadable, never a member without it',
+        async (field) => {
+            stub(200, answer([member(U2, { [field]: 51.5 })]));
+            expect(await fetchSessionMembers()).toEqual({
+                kind: 'error',
+                message: 'The daemon answered with session contacts this page cannot read.',
+            });
+        }
+    );
+
     it('reads "no session open" as that, not as an error', async () => {
         stub(200, answer([], { session_id: null }));
         expect(await fetchSessionMembers()).toEqual({

@@ -70,6 +70,12 @@ func (b *memberBed) log(lifetime string, names int64, asserts string) loggedAnsw
 	b.t.Helper()
 	b.n++
 	adif := fmt.Sprintf("<CALL:6>M%dABCD<BAND:3>20m<MODE:3>SSB<FREQ:6>14.210<QSO_DATE:8>20261120<TIME_ON:4>10%02d<EOR>", b.n%10, b.n)
+	return b.logADIF(lifetime, names, asserts, adif)
+}
+
+// logADIF submits one contact as the given ADIF record.
+func (b *memberBed) logADIF(lifetime string, names int64, asserts, adif string) loggedAnswer {
+	b.t.Helper()
 	r := b.acceptable(b.t, true, http.MethodPost, fmt.Sprintf("/v1/qso?logbook=%d", names), b.cred)
 	if lifetime != "" {
 		r.Header.Set(appLifetimeHeader, lifetime)

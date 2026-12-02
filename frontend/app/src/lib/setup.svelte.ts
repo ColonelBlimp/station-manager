@@ -1,8 +1,9 @@
 /*
     First-run setup gate — whether the whole app renders the SetupCard
-    instead of the shell. Every logbook-backed surface (map, logbook page,
+    instead of the shell. Every logbook-backed surface (logbook page,
     header count) 404s until the default logbook row exists, so the gate
-    sits app-wide, above the router (including the shell-less /map tab).
+    sits app-wide, above the router. Not over the Map (W-0029 part 7, D1):
+    the session's state says setup is pending there, and the Map follows it.
 
     Status resolution (main.ts, from the boot /v1/config fetch):
       - loading   → hold blank; the fetch settles in tens of ms on localhost

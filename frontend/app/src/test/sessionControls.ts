@@ -158,10 +158,15 @@ export const WAIT = { timeout: 10_000 };
 export const TEST_LIMIT = 60_000;
 
 /**
- * Load the real page on this daemon and open its event stream. A real page has
+ * Load the real page on this daemon and open its event stream (unless told
+ * not to: a test of what the opening itself sends opens it). A real page has
  * proven nothing when it loads: the boot binds the archive.
  */
-export async function boot(d: Daemon, view: 'phone' | 'ft8' = 'phone'): Promise<void> {
+export async function boot(
+    d: Daemon,
+    view: 'phone' | 'ft8' | 'map' = 'phone',
+    openStream = true
+): Promise<void> {
     setBoundArchive(null);
     _reloadArchiveStoresForTests();
     installDaemon(d);
@@ -170,10 +175,11 @@ export async function boot(d: Daemon, view: 'phone' | 'ft8' = 'phone'): Promise<
         window.localStorage.setItem('sm-op-mode', 'ft8');
         window.history.replaceState({}, '', '/operate/ft8');
     }
+    if (view === 'map') window.history.replaceState({}, '', '/map');
     document.body.innerHTML = '<div id="app"></div>';
     await import('../main');
     await vi.waitFor(() => expect(archivesState.verifying).toBe(false), WAIT);
-    shellStream().emit('open');
+    if (openStream) shellStream().emit('open');
 }
 
 /** The Session panel is a tile the operator shows from the rail. */

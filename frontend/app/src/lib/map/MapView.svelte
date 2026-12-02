@@ -1,20 +1,38 @@
 <!--
-    MapView — the contacts-map tab (backlog "QSO contacts map", Phase 2).
-    Full-window on purpose: this route opens in its OWN browser tab (second
-    monitor) via the Session tile's "Map ↗", so the app shell's sidebar and
-    header would be dead chrome here — the map gets the whole working space,
-    which is the reason the in-app overlay was rejected (ADR 0049 context).
+    MapView: the Map, in a window of its own (W-0029 part 7; ADR 0100 §7; ADR
+    0102 ruling 2; the operator's rulings of 2026-11-28). It shows the open
+    operating session, drawn from the Session's own rows (mapData.svelte.ts),
+    and nothing else: no time window, no read of the logbook.
 
-    Composition: mapData owns the data story (window fetch + live events);
-    WorldMap owns the drawing; this component owns the frame — duration
-    picker, plotted-count line, live indicator, error surface.
+    It is a window INTO the session, not a control of it: it sends no control,
+    never asks the recovery question, and follows a New or a Continue made in
+    the main window (ruling 4). "Try again" only reads: the state, or the rows.
+
+    Composition: mapData owns the drawing rules (which members can be drawn,
+    what the Map says and why); WorldMap owns the drawing; this component owns
+    the frame: the header, the counts, the band filter, the grey line, the live
+    indicator, and the words in place of the arcs.
 -->
 <script lang="ts">
+    import { onDestroy } from 'svelte';
     import WorldMap from './WorldMap.svelte';
-    import { mapData, setDuration, startMapData, DURATIONS } from './mapData.svelte';
+    import {
+        mapData,
+        mapRows,
+        mapCount,
+        startMapData,
+        stationOrigin,
+        whatTheMapShows,
+        MAP_WORDS,
+    } from './mapData.svelte';
+    import { mapStation } from './mapStation.svelte';
     import { bandColor, bandRank, normalizeBand } from './bandColors';
     import { fanBows } from './engine';
     import { operatingBands } from '../operate/rig.svelte';
+    import { session, refreshSessionRows, sessionMayHaveChanged } from '../operate/session.svelte';
+    import { recovery } from '../recovery.svelte';
+    import { formatSessionStart } from '../utils/time';
+    import { daemonNowMs } from '../api/daemonClock.svelte';
     import { storageGet, storageSet } from '../utils/storage';
 
     const teardown = startMapData();
@@ -23,8 +41,7 @@
     });
 
     // Grey-line overlay: operator-toggled (persisted like the theme prefs)
-    // with a minute clock — the terminator moves ~0.25°/min, so 60 s keeps
-    // it visually current for a fraction of a refetch's cost.
+    // with a minute clock — the terminator moves ~0.25°/min.
     const GREYLINE_KEY = 'sm-map-greyline';
     let greyline = $state(storageGet(GREYLINE_KEY) !== 'off');
     let terminatorNow = $state(new Date());
@@ -33,99 +50,134 @@
     });
     $effect(() => {
         if (!greyline) return;
-        terminatorNow = new Date(); // re-enabling after a while off: catch up now
+        terminatorNow = new Date();
         const timer = setInterval(() => (terminatorNow = new Date()), 60_000);
         return () => clearInterval(timer);
     });
 
-    // Band filter (dogfood 2026-08-01). '' = All, the default.
-    //
-    // The options are the station's CONFIGURED bands, not the bands present in
-    // the window: the window's contents change as QSOs age out, so a list built
-    // from them would flicker and would hide a band the operator actually works.
-    // Same source as the Phone/CW grid and the FT8 buttons, so a station that
-    // skips 160/60/30 never sees them anywhere.
-    //
-    // Deliberately NOT persisted, unlike the grey-line toggle beside it: a
-    // filter that survives into the next session opens the map on an apparently
-    // empty world with nothing to explain why. Grey line ADDS an overlay; this
-    // REMOVES contacts, so the failure mode is not symmetric.
+    // The station's grid and band colours, as the page booted with them.
+    const origin = $derived(stationOrigin(mapStation));
+
+    // Band filter (dogfood 2026-08-01). '' = All, the default. The options are
+    // the station's CONFIGURED bands, so the list does not change with the
+    // session's contents and offers a band the operator works but has not yet
+    // worked in it. Deliberately NOT persisted: a filter that survives into the
+    // next session opens the Map on an apparently empty world.
     let band = $state('');
     const bandOptions = $derived(operatingBands());
-    const visible = $derived(
-        band === '' ? mapData.qsos : mapData.qsos.filter((q) => normalizeBand(q.band) === band)
+
+    // What the Map shows: words in place of the arcs, or the session's rows.
+    const shows = $derived(
+        whatTheMapShows(
+            { status: recovery.status, error: recovery.error },
+            {
+                state: session.state,
+                rows: session.rows,
+                error: session.error,
+                count: session.qsos.length,
+                behind: session.behind,
+                hold: session.hold,
+                stateUnread: session.stateUnread,
+                rowsUnread: session.rowsUnread,
+            },
+            mapStation.configOk
+        )
     );
 
+    // The session's first start, in the panel's words, while the Map shows an
+    // open session it knows of: not while the state is withheld or could not
+    // be read, when the session it last showed may not be the one open
+    // (codex-303). Whether it is today's is judged on the daemon's clock,
+    // again each half minute.
+    let nowMs = $state(daemonNowMs());
+    const startTicker = setInterval(() => (nowMs = daemonNowMs()), 30_000);
+    onDestroy(() => clearInterval(startTicker));
+    const started = $derived(
+        (shows.kind === 'rows' || shows.open) && session.openedAt !== null
+            ? formatSessionStart(session.openedAt, new Date(nowMs))
+            : ''
+    );
+
+    // Only an open session's rows are drawn, and only while the Map shows them.
+    const drawable = $derived(shows.kind === 'rows' ? mapRows(session.qsos, origin) : []);
+    const visible = $derived(
+        band === '' ? drawable : drawable.filter((q) => normalizeBand(q.band) === band)
+    );
+    // What is drawn: with no station grid, nothing (the arcs start there).
+    const drawn = $derived(origin === null ? [] : visible);
+
     const arcs = $derived.by(() => {
-        const origin = mapData.origin;
         if (origin === null) return [];
-        // Several QSOs with ONE station resolve to the SAME point, so their
-        // arcs were byte-identical and painted exactly on top of each other —
-        // six contacts drew five visible arcs, and the one you lost was the
-        // older band (newest paints last). Fan them apart; a destination
-        // worked once still draws the plain great circle.
-        //
-        // Keyed on the RESOLVED point, not the callsign: the same operator
-        // from two locations belongs on two paths, and two different calls at
-        // one grid centre genuinely do overlap.
-        const bows = fanBows(visible.map((q) => `${q.point.lat},${q.point.lon}`));
-        // Oldest-first so the NEWEST contact's arc paints last — SVG paint order
-        // is document order, so a fresh QSO should sit on top of the older ones,
-        // not under them. mapData.qsos is newest-first (newest-first paging), so
-        // reverse the mapped arcs; .map() already returns a fresh array, so this
-        // in-place reverse never touches mapData.qsos.
-        return visible
+        const from = origin;
+        // Several contacts with ONE station resolve to the SAME point, so their
+        // arcs would be byte-identical and painted on top of each other; fan
+        // them apart. Keyed on the RESOLVED point, not the callsign.
+        const bows = fanBows(drawn.map((q) => `${q.point.lat},${q.point.lon}`));
+        // Oldest first, so the NEWEST contact's arc paints last (SVG paint order
+        // is document order). The rows are newest first.
+        return drawn
             .map((q, i) => ({
                 key: q.key,
-                from: origin,
+                from,
                 to: q.point,
                 label: q.label,
-                color: bandColor(q.band, mapData.bandColors),
+                color: bandColor(q.band, mapStation.bandColors),
                 bow: bows[i],
             }))
             .reverse();
     });
-    const unplotted = $derived(mapData.total - mapData.qsos.length);
 
-    // Legend: the bands actually in the window (wavelength order, unknown
-    // last) — colour-coding is only readable with the key alongside.
+    const count = $derived(
+        mapCount(session.qsos.length, drawable.length, visible.length, band, origin !== null)
+    );
+
+    // Legend: the bands of the arcs drawn (wavelength order, unknown last).
     const legend = $derived.by(() => {
         const counts: Record<string, number> = {};
-        for (const q of visible) {
-            counts[q.band] = (counts[q.band] ?? 0) + 1;
-        }
+        for (const q of drawn) counts[q.band] = (counts[q.band] ?? 0) + 1;
         return Object.entries(counts)
             .sort(([a], [b]) => bandRank(a) - bandRank(b) || a.localeCompare(b))
-            .map(([band, count]) => ({
-                band,
-                count,
-                label: band === '' ? '?' : band,
-                color: bandColor(band, mapData.bandColors),
+            .map(([b, n]) => ({
+                band: b,
+                count: n,
+                label: b === '' ? '?' : b,
+                color: bandColor(b, mapStation.bandColors),
             }));
     });
+
+    // "Try again" only ever reads: the state (and, for a session shown, its
+    // rows after it), or the rows (and a state left unread with them). Both go
+    // through the Session, which then knows a read is on its way; while one
+    // is, whether or not the event stream is up, the button waits (codex-304).
+    const retrying = $derived(session.reading);
+    function tryAgain(what: 'state' | 'rows'): void {
+        if (retrying) return;
+        if (what === 'state') sessionMayHaveChanged();
+        else refreshSessionRows();
+    }
+
+    // A line beside the drawn rows: the session has none yet, or they may be
+    // out of date.
+    const rowsNote = $derived(
+        shows.kind !== 'rows'
+            ? ''
+            : shows.empty
+              ? MAP_WORDS.empty
+              : shows.stale
+                ? MAP_WORDS.stale
+                : ''
+    );
 </script>
 
-<!-- The tab title is owned centrally by App.svelte (computeTitle) so the DEV marker
-     and grammar are consistent across every view — the Map no longer sets its own. -->
+<!-- The tab title is owned centrally by App.svelte (computeTitle). -->
 <div class="flex h-screen flex-col bg-canvas">
     <header class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-4 py-2">
-        <h1 class="text-sm font-semibold text-ink">Contacts Map</h1>
-
-        <label class="flex items-center gap-x-2 text-xs text-muted">
-            Window
-            <select
-                class="rounded-md bg-surface px-2 py-1 text-xs font-medium text-ink outline-1
-                       -outline-offset-1 outline-line focus:outline-2 focus:-outline-offset-2
-                       focus:outline-focus"
-                aria-label="Time window"
-                value={mapData.durationMin}
-                onchange={(e) => setDuration(Number(e.currentTarget.value))}
-            >
-                {#each DURATIONS as d (d.minutes)}
-                    <option value={d.minutes}>{d.label}</option>
-                {/each}
-            </select>
-        </label>
+        <h1 class="text-sm font-semibold text-ink" data-testid="map-title">
+            Session
+            {#if started !== ''}
+                <span class="font-normal text-muted">· Started {started}</span>
+            {/if}
+        </h1>
 
         <label class="flex items-center gap-x-2 text-xs text-muted">
             Band
@@ -167,17 +219,20 @@
         {/if}
 
         <div class="ml-auto flex items-center gap-x-3 text-xs text-muted">
-            {#if mapData.status === 'ok'}
-                <span data-testid="plotted">
-                    {visible.length} of {mapData.total} plotted{unplotted > 0
-                        ? ` (${unplotted} without a location)`
-                        : ''}
-                </span>
-                {#if mapData.capped}
-                    <span class="text-invalid">window truncated — narrow it</span>
-                {/if}
-            {:else if mapData.status === 'loading'}
-                <span>Loading…</span>
+            {#if shows.kind === 'rows' && !shows.empty}
+                <span data-testid="map-count">{count}</span>
+            {/if}
+            {#if rowsNote !== ''}
+                <span class={shows.kind === 'rows' && shows.stale ? 'text-warning' : ''}
+                    ><span data-testid="map-state">{rowsNote}</span
+                    >{#if shows.kind === 'rows' && shows.stale}
+                        <button
+                            type="button"
+                            class="ml-1 cursor-pointer underline disabled:cursor-not-allowed disabled:opacity-50"
+                            disabled={retrying}
+                            onclick={() => tryAgain('rows')}>Try again</button
+                        >{/if}</span
+                >
             {/if}
             <span class="flex items-center gap-x-1" title="Live updates from the daemon">
                 <span
@@ -191,24 +246,24 @@
         </div>
     </header>
 
-    {#if mapData.status === 'error'}
-        <div class="flex flex-1 items-center justify-center">
-            <p class="text-sm text-invalid">{mapData.message}</p>
+    {#if shows.kind === 'message'}
+        <div class="flex flex-1 flex-col items-center justify-center gap-y-2">
+            <p class="text-sm text-muted" data-testid="map-state">{shows.text}</p>
+            {#if shows.retry !== null}
+                {@const retry = shows.retry}
+                <button
+                    type="button"
+                    class="btn text-xs"
+                    disabled={retrying}
+                    onclick={() => tryAgain(retry)}>Try again</button
+                >
+            {/if}
         </div>
     {:else}
         <div class="min-h-0 flex-1 p-4">
             <div class="mx-auto h-full max-w-[1600px]">
-                <WorldMap
-                    origin={mapData.origin}
-                    {arcs}
-                    terminator={greyline ? terminatorNow : null}
-                />
+                <WorldMap {origin} {arcs} terminator={greyline ? terminatorNow : null} />
             </div>
         </div>
-        {#if mapData.status === 'ok' && mapData.origin === null}
-            <p class="px-4 pb-3 text-center text-xs text-muted">
-                Station grid not configured — contacts shown without arcs once set.
-            </p>
-        {/if}
     {/if}
 </div>

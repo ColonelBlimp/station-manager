@@ -7234,3 +7234,779 @@ it does only when the state it has drawn is one the workspace is shown for (a se
 open, or none), and not when recovery is pending. So the workspace opened after this
 install, with no recovery question. That is read from the requests and from the page's
 code; nobody has said they saw it.
+
+### Part 7: acceptance criteria, the Map follows the session (2026-11-28; revised after Codex's reviews, codex-301 and codex-302; nothing built)
+
+Directed by the operator, 2026-11-28: "commit and push then part 7". As with parts 1 to 6,
+the criteria come first, and nothing is built until they are reviewed and their questions
+ruled.
+
+**What is there now** (read in the tree, 2026-11-28).
+1. **The Map shows the last N hours of the default logbook.** A window picker (15 minutes
+   to 48 hours, kept in `sm-map-window`, 6 hours by default) bounds a read of
+   `GET /v1/logbook/{id}/qso`, newest first, to the window's edge and at most 5,000 rows;
+   it is read again at any `qso.*` event for that logbook, at every opening of the event
+   stream, and when the page becomes visible again (`lib/map/mapData.svelte.ts`). A contact
+   is plotted from its coordinates when it has no grid or they agree with it, else from the
+   grid's cell, and with neither it is not plotted and is counted "without a location"
+   (`rowPoint`). The view has a band filter (not kept), a legend, the grey line and a live
+   indicator (`lib/map/MapView.svelte`). An arc starts at the station: with no station grid
+   no arc is drawn at all (`MapView.svelte`, `arcs`), though the contacts have places.
+2. **The Map cannot be opened at the station.** The sidebar's Map link opens `/map` in a
+   new tab (`target="_blank"`, `lib/ui/Sidebar.svelte`). The desktop shell refuses every
+   new window (`setWindowOpenHandler` returns `deny`) and passes to the default browser
+   only a link off the served origin, over HTTPS (`desktop/src/window.mjs`); and since the
+   operating-client check (W-0027 C2e) a browser asking for the station's page is refused.
+   W-0027 recorded this on 2026-11-11 as expected "until the window set (A2)". ADR 0102's
+   ruling 2 has one Map window, at most once, brought forward when asked for again.
+3. **A page on the Map route already holds the session.** It runs the same start as the
+   main window (`main.ts`): the build, archive and default-logbook checks, the station's
+   configuration, the header's logbook count (at the start and at every reconnect), the
+   event stream, and its own recovery gate, Session module and Continue's list, which read
+   the state, the members and whether there is anything to continue. Neither the recovery
+   question nor the gate's blank screen is put over the Map (`App.svelte`,
+   `recoveryOwnsWindow` and the `loading` branch). So the Session store of a Map page holds
+   the daemon's members by part 6's rules, but nothing draws them, and the members read
+   carries no location: `sessionMemberBody` has the call, band, mode, reports, name,
+   country and comment, and no grid or coordinates (`internal/api/operating_session_reads.go`),
+   though it reads each member as a whole record (`types.ContactedStation`: `Gridsquare`,
+   `Lat`, `Lon`).
+4. **Two things that hold on the Map route and not in the main window.** When two answers
+   of one generation disagree on whether the workspace may show, the gate withholds
+   (`withhold`, `recovery.svelte.ts`): it says "loading" and hands the Session nothing, so
+   the Session keeps the rows it had. In the main window the workspace is not shown then;
+   on the Map route nothing hides those rows. And a first run puts the setup card over the
+   Map route, whose "Open Settings" leads into the shell and the rig stream
+   (`main.mapsetupboot.test.ts`).
+5. **ADR 0100 §7 rules the Map** (operator, 2026-11-07, adapted): the same session and
+   member UUIDs as the Session panel, before filters and locations; the open session even
+   when it is new and empty; no time window, no hidden cutoff, `sm-map-window` not
+   inherited; imports and unrelated contacts left out even when their times fall within
+   the session; its start and state shown; band filtering kept; the member count distinct
+   from the plotted and filtered counts; a missing location removes no member; an empty
+   session, a failed read and partial coverage each presented as what they are; a failed
+   read never falling back to a recent-hours query; New, Continue, closes, archive and
+   default changes, edits and deletions followed; a reconnect reading again; a late read
+   of an earlier archive or session never overwriting; and opening the Map never affecting
+   a session. With no session open, proposal F (ruled 2026-11-19): no rows of a closed
+   session.
+
+**What Codex's review changed (codex-301; each claim checked in the tree before it was
+taken).**
+1. **The states were one layer where there are two:** whether the session's state is
+   known, and then whether its contacts are. The withholding above would have left arcs of
+   a session the page no longer vouches for; a failed read of the state was offered a
+   retry of the contacts, which does nothing with no session shown (`ask`,
+   `session.svelte.ts`, returns at once); and a later read that fails leaves the rows on
+   screen with nothing saying they may be old. B is rewritten in two layers.
+2. **One store proves the projection, not the agreement of two windows.** Each window has
+   a Session of its own. A2 keeps the one-store test and E's scenario shows two windows
+   converging; both include a member with no location, a located member hidden by the
+   band filter, and an import made in the same minutes.
+3. **A Map with no station grid draws nothing,** so the counts must not say contacts are on
+   the map. A7 is new.
+4. **Coming back after being hidden must find the state,** not only the rows: a Map that
+   last saw no session has no rows to read again. C5 is rewritten.
+5. **D's list of requests was wrong.** It is now the list a Map page makes, and the first
+   run and the archive gate are stated for a Map window.
+6. **E needed acceptance at opening, at a daemon restart and at the app's close.** A new
+   launch makes a lifetime and an admission of its own (`launchTrusted`,
+   `desktop/src/launch.mjs`), and the close flow acts on the main window alone
+   (`closing.mjs`). E is rewritten.
+
+**What Codex's second reading changed (codex-302; checked the same way).**
+1. **The archive gate belongs to each window.** Each page holds its own
+   `archivesState.switchUnresolved` (`archives.svelte.ts`): a Map can fail its own identity
+   check while the main window's binding stands, so "the main window's gate shows at the
+   same time", which D2 said, is false. And the gate offers its stops by its flags alone
+   (`ArchiveSwitchGate.svelte`), not by the window it is in. D2 now states the rule by the
+   window's role.
+2. **A failed read with no rows on screen is not only the first.** A session read with no
+   contact, a contact joining, and the read after that failing, leaves no rows and a
+   reason; with rows on screen the Session keeps no reason at all (`draw`,
+   `session.svelte.ts`). B2.3 and B2.4 say so, and question 2's words follow.
+3. **Coming back must read the rows too, not only the state.** With the session and the
+   generation unchanged, a state read draws nothing new and asks for no rows
+   (`sessionStateDrawn`), so a member edited or deleted while the Map was hidden, with the
+   event missed, would stay as it was. C5 has that third case.
+
+**Nearest confusable outcomes.**
+1. **A Map whose rows happen to be the session's.** A time window, or "the logbook's
+   contacts since the session started", gives the session's rows for a sitting begun today
+   with nothing imported. It does not after a Continue of an earlier session, after New,
+   for a contact of another logbook or an import made in the same hours, for a contact
+   deleted, or for a session older than any window. The tests are built on those.
+2. **A Map drawn from a read of its own,** which agrees with the panel most of the time and
+   not across New, Continue, a late answer or a break in the stream. Part 6 proved those
+   orders for one store; a second reader would need every one of them proved again.
+3. **A failed read shown as an empty session,** or as the last hours of the logbook; or
+   rows that may be old shown as current.
+
+**Proposals.**
+- **P1. The Map is drawn from the Session's own rows.** The Map page holds them already; it
+  draws `session.qsos` and nothing else, so within one window it shows the session the
+  Session holds, under every rule of part 6 (the archive, the generation, the order of
+  reads, being behind). The members read gains the three fields the Map needs,
+  `gridsquare`, `lat` and `lon`, as the logbook read gives them, carried through the
+  page's reading of a member and its row; a member with none of them is still a row, and
+  the panel ignores them. That and its reference are the daemon's whole change.
+  (Question 3; Codex recommends P1.)
+- **P2. A Map window** in the desktop app, so that the Map can be seen. (Question 1;
+  Codex recommends it, as a change to the shell reviewed on its own.)
+- **P3. A Map page asks for nothing it does not show** (D).
+
+**Criteria.**
+
+*A. What the Map shows.*
+1. Every member of the open session, whatever its time, and nothing else: no import, no
+   contact of another logbook, of an earlier session, or that joined no session, even
+   when logged within the session's sittings.
+2. Rendered from one Session, the Map's rows and the panel's are the same session and
+   UUIDs, before the band filter and before locations. The test includes a member with no
+   location, a located member hidden by the band filter, and an import made in the same
+   minutes. (Two windows agreeing is E9's.)
+3. No time window: the picker is gone, `sm-map-window` is not read, and it is removed
+   from storage as part 6 removed what earlier builds kept (B8).
+4. A member with no usable location is still a member: counted, not drawn. Three numbers
+   are given apart: the session's contacts, those drawn, and those shown under the band
+   filter. Each says what can actually be seen.
+5. The header says it is the Session, gives its start in the panel's words ("Started 09:15
+   UTC", with the date when it is not today's), and when no session is open, why.
+6. The band filter, the legend, the grey line, the tooltip (call, grid, distance, bearing,
+   band, mode), the arcs from the station's grid and the band colours stay as they are.
+7. With no station grid nothing can be drawn: the view says so, and claims no contact is on
+   the map, while still giving the session's count.
+
+*B. The states, in two layers,* each in its own words, none showing a row of another
+session, none offering a control.
+1. **Whether the session is known** (the gate's own state on the Map route).
+   1. Not yet known, or withheld because two answers disagree: no arc, including any drawn
+      before, and words saying the session is being read. Tested from a Map showing an arc:
+      the open and the recovery-pending answers at one generation overlap, the arc goes,
+      and if the read that decides then fails the Map says the session could not be read.
+   2. Could not be read: no arc, the reason, and "Try again", which reads the state.
+   3. Recovery pending, once a read has shown it: no rows (proposal F), and words saying it
+      is for the main window to answer. The Map has no control.
+   4. The archive being switched: no rows, and words saying so.
+   5. No session open: no rows, and words saying so.
+2. **For an open session, whether its contacts are known** (the Session's rows).
+   1. Being read for the first time: no arc, and words saying so.
+   2. Read, and none: an empty map, and words saying the session has no contacts yet.
+   3. A read failed with no rows on screen, whether it was the first or one after an empty
+      list: the reason and "Try again", which reads the rows (and the state with them where
+      one is owed); never an empty session, never the last hours.
+   4. A read failed with rows on screen: the rows stay, and the Map says they may be out of
+      date, even with the event stream connected, with "Try again". The Session keeps no
+      reason in this case, so none is given.
+   5. Behind for a read under way, or the stream down: the rows on screen stay; the live
+      indicator says offline while the stream is down, as now.
+
+*C. Following the session,* each through the real `main.ts` on the Map route with the
+transport stubbed, one sequence a file.
+1. A contact logged elsewhere (the main window, or FT8) appears with no reload.
+2. An edit made elsewhere moves or relabels its arc; a deletion takes it away.
+3. New: the Map empties to the new session. Continue: it shows the continued session's
+   members, including contacts older than any window the Map had.
+4. An archive switch or a default change: nothing of the archive or session before stays,
+   and a late read of either cannot come back (part 6's B2 and B9, which hold here because
+   the rows are the Session's).
+5. The stream reopening reads the state and the rows again. Shown again after being
+   hidden, with no reopening of the stream, the Map reads the state, and the rows of the
+   session it then shows. Three cases, each with the stream open and no event delivered
+   while the Map was hidden: the session changed, from a Map that showed one; a session
+   opened, from a Map that showed none; and the same session at the same generation, with
+   a member edited and another deleted, where only reading the rows can show it.
+
+*D. The Map changes nothing, and reads only what it needs.* A Map page makes the build,
+archive and default-logbook checks, reads the station's configuration (its grid and the
+band colours), opens the shell's event stream, and reads the state and the members. It does
+not read the header's logbook count, Continue's list or the logbook's contacts, and it opens
+neither the rig stream nor the FT8 stream. It sends no control, no exit report and no
+admission, and never asks the recovery question: shown by the requests a Map page makes.
+1. **In a first run** a Map window says that setup is not done and is done in the main
+   window: no setup card, no Settings, no rig stream.
+2. **Under the archive gate,** by the window's role. Each window checks the archive for
+   itself and may be gated while the other is not. In the Map window the gate shows its
+   words and "Reload now" and nothing else: it never offers a stop, as a rule of the role
+   and not because its flags happen to be false (a Map page has neither stream). "Reload
+   now" reloads only the Map and sends no operating request. The stops stay where they
+   are: in the main window's gate, when the main window is itself gated and knows of an
+   armed run or a tune. Tested by failing the Map's identity read alone: the Map is gated,
+   reloads alone, and the main window goes on as it was.
+
+*E. The Map window* (as question 1 is ruled).
+1. Only the main window can ask for the Map, and what opens is always the Map's own
+   address on the pinned origin. Every other request for a new window is refused, as now.
+2. The Map window has the main window's protections: the sandbox, context isolation and no
+   Node; permissions denied; the pinned session, with the install's credential on every
+   request; nothing loaded from off the served origin; external links to the default
+   browser over HTTPS only; no window of its own.
+3. It stays the Map: a navigation within it to another page of the origin is refused, and
+   a load that fails (the daemon gone) waits, and returns to `/map` when the daemon is
+   back.
+4. There is at most one; asked for again, it is brought forward.
+5. It belongs to the app's lifetime: opening, raising and reopening it make no admission,
+   and when the daemon restarts the app's one admission serves both windows and the Map
+   comes back on `/map`.
+6. Closing it closes only it: no close question, no exit report; the main window, an FT8
+   run and the session are untouched.
+7. The app's close with the Map open: cancelled, the Map stays; confirmed, both windows go;
+   an exit sent and not acknowledged, both windows are gone before the box that offers to
+   try again (A3's rule for the main window, applied to the Map too).
+8. Its size and place are not remembered (that is A4).
+9. Against a real `smd`, a desktop scenario: the Map opened from the sidebar; a contact
+   logged and seen in both windows; the session id and member UUIDs of the two windows
+   equal once their reads settle, with a member that has no location, a located member
+   hidden by the Map's band filter and an import made in the same minutes; New in the main
+   window and the Map empty; the Map closed by itself and opened again with no admission;
+   the daemon restarted and the Map back on `/map` with no second admission; and the
+   app's close with the Map open, cancelled and then confirmed.
+
+*F. Documents.* The HTTP reference (the members read's fields), the manual where it
+describes the Map, this dossier, the capsule, and W-0027's record for E.
+
+**The Map is a window into the session, not a control of it** (the operator asked,
+2026-11-28: "Should the Map window be able to start a new session? Or is it a window into
+the current session?"). ADR 0100 answers it already: only the operating app opens, closes
+or continues a session, and "the Map and detached panels never do" (§3, *App lifetimes*);
+opening the Map never affects a session (§7). Claude's answer in chat was that, with the
+reasons: the controls, their refusals and what a failed control leaves are drawn in the
+main window's panel and gate; each window has its own gate, so a control in the Map would
+be a second sender whose outcome the main window does not know; and the Map follows a New
+or a Continue made in the main window at once (C3). A change would be a change to ADR 0100.
+Confirmed by the operator on 2026-11-28 (the rulings below, 4).
+
+**Not in part 7.** Older sessions on the Map (ADR 0100 O3, deferred). Session email and
+export (part 8). The FT8 repeat hold (part 9). The rest of A2 (the Manual window, detached
+Rig Control and Session) and placement (A4).
+
+**Questions for the operator.**
+1. **The Map cannot be opened at the station.** Part 7's page can be built and proved by
+   tests, but you would not see it until the app has a Map window.
+   (a) Part 7 brings the Map window as well, as W-0027 A2's first piece: two commits
+   installed together, the page that follows the session and then the window, the second
+   reviewed on its own. Claude and Codex recommend this. The window is ruled already (ADR
+   0102 ruling 2), the Map is the simplest of the set (nothing detaches or docks), and
+   part 7 is then something you can use. Its cost is E: a second window must carry the
+   credential and the navigation rules as the main window does, belong to the app's one
+   admission, and take part in the app's close.
+   (b) Part 7 is the page only; you see it when A2 is built.
+2. **The words.** Proposed (Claude's unless marked):
+   - header: "Session · Started 09:15 UTC";
+   - counts: "37 contacts · 30 on the map", and under a band filter "· 12 on 20m";
+   - no station grid: "37 contacts · none can be drawn: the station's grid is not set";
+   - being read: "Reading the session…";
+   - the state unreadable: "The session could not be read. {reason}" with "Try again";
+   - recovery pending (Codex's, codex-301, which I prefer to my first): "Session recovery
+     is pending. Use the main window to continue or start a new session.";
+   - a switch: "The archive is being switched.";
+   - none open: "No session is open.";
+   - an empty session: "No contacts in this session yet.";
+   - the contacts unreadable, with none on screen: "The session's contacts could not be
+     read. {reason}" with "Try again";
+   - the contacts perhaps old, with rows on screen: "These contacts may be out of date."
+     with "Try again" (no reason: the Session keeps none in this case);
+   - a first run, in a Map window: "Station Manager is not set up yet. Finish setup in the
+     main window."
+   The words are yours.
+3. **Where the locations come from.** P1 (Claude and Codex): the members read carries the
+   grid and the coordinates, and the Map draws the Session's rows. The other choice is a
+   read of the Map's own (each member's record, or the logbook filtered to the session's
+   UUIDs), which is the second nearest confusable outcome above.
+
+### Part 7: the questions ruled (2026-11-28)
+
+The operator, 2026-11-28: "1-4 accepted", on the four items at the end of the exchange's
+claude-653, where Codex and Claude recommended the same answer to each:
+
+1. **Part 7 brings the Map window**, as W-0027 A2's first piece: two commits installed
+   together, the page that follows the session and then the window, the second reviewed
+   on its own.
+2. **The words** are those of question 2 above, with Codex's for recovery pending.
+3. **The locations come from the members read** (P1): it carries `gridsquare`, `lat` and
+   `lon`, and the Map draws the Session's rows.
+4. **The Map is a window into the session and sends no control.** Only the main window
+   opens, closes or continues a session (ADR 0100 §3).
+
+### Part 7, first commit: the Map follows the session (built 2026-11-28; not committed; not yet reviewed by Codex)
+
+Built on the operator's rulings above ("1-4 accepted"), test first. The page only: the Map
+window is the second commit, and until it exists the Map still cannot be opened at the
+station, so the two go to the station together (ruling 1).
+
+**What changed.**
+- **The daemon's whole change:** a member of `GET /v1/operating-session/members` carries
+  `gridsquare`, `lat` and `lon` as the contact's record gives them, each left out when the
+  record has none (`memberBody`, `internal/api/operating_session_reads.go`; the HTTP
+  reference).
+- **The page reads them** (`parseMember`; a location that is there and not text makes the
+  member unreadable, never a member without one) **and the Session's rows keep them**
+  (`toRow`). The panel ignores them.
+- **The Map draws the Session's rows** (`lib/map/mapData.svelte.ts`, rewritten). It reads
+  no contact of its own: the time window, its picker, the paging and `sm-map-window` are
+  gone, and the key is removed from storage when the Map opens. What it says in place of
+  the arcs, and why, is one function, `whatTheMapShows`, in the two layers of B: the
+  gate's state first, then the Session's rows. The words are the ruled ones
+  (`lib/map/mapWords.ts`), with one more of Claude's that no criterion named: "The
+  station's configuration could not be read, so the Map cannot draw.", in place of the
+  earlier build's own line for that case. "Try again" only reads: the state, or the rows.
+- **A Map page reads only what it shows** (`main.ts`): not the header's logbook count (at
+  the start or at a reconnect), not Continue's one-line read; and since it has no setup
+  card it never opens the rig stream, in a first run included.
+- **In a first run** the Map says "Station Manager is not set up yet. Finish setup in the
+  main window." and shows no setup card, so no way into Settings (`App.svelte`). This
+  replaces the 7126ab64 review P2 behaviour, where the setup card covered the Map and its
+  Settings exit opened the shell; `main.mapsetupboot.test.ts` now asserts the ruled
+  behaviour.
+- **Under the archive gate** the Map offers "Reload now" and never a stop, by the window's
+  role (`ArchiveSwitchGate.svelte`, `offersStops`).
+- **Each arc carries its member's UUID** (`data-key`, `WorldMap.svelte`), so a test can
+  say which members are drawn.
+
+**Which test holds which criterion.**
+- A1, A3 to A7, B1 and B2, C5 and the band filter, fanned arcs and paint order:
+  `lib/map/MapView.svelte.test.ts`, with the real recovery gate and Session module and the
+  daemon at their ports. A2: the same file, the panel and the Map rendered from one
+  Session, with a member with no location, one filtered out, and the panel's rows
+  compared. B1.1 is Codex's sequence (codex-301): an arc on screen, two answers of one
+  generation disagreeing, the arc gone while the Session still holds the row, then the
+  deciding read failing.
+- C1 to C5: `main.map.follows.test.ts`, the real `main.ts` on `/map`, one sequence, judged
+  on the arcs: a contact logged elsewhere, an edit that moves an arc, a deletion, New,
+  Continue to a session whose contact is from 2025, rows naming another archive (not
+  drawn; the archive check starts), and the stream reopening.
+- D: `main.map.requests.test.ts` (every request a Map page makes, at the start, after a
+  change and after a reconnect: only the six reads D names, no write, no rig or FT8
+  stream); D1: `App.svelte.test.ts` and `main.mapsetupboot.test.ts`; D2:
+  `ArchiveSwitchGate.svelte.test.ts`, with FT8 armed and a tune keyed and still no stop.
+- The members read: `TestSessionPanel_AMemberCarriesItsGridAndCoordinates`, which compares
+  the member's location with the contact's own read and checks a member with none is
+  still there with none given; `operating-session.test.ts`; `session.svelte.test.ts`.
+- **Not tested at this commit:** the two-window agreement (A2's second half, E9), which is
+  the second commit's scenario.
+
+**Reversion proofs,** each in a temporary copy of the repository, one unique anchor and a
+non-empty replacement, the restore verified: 19 of 20 failed the named test for the
+reason claimed (the daemon's fields; the page's copy and its type check; the Session's
+copy; rows drawn while the gate withholds; "Try again" reading the rows instead of the
+state; stale rows not said; a failed read with no rows not said; coming back reading the
+state only; the old key left in storage; the count with no station grid; an unreadable
+configuration; arcs keyed by row id; Continue's read, the header count at the start and
+at a reconnect on the Map; the rig stream in a first run; the stops in the Map's gate; the
+setup card on the Map). **The twentieth was not:** the Map's own test of the gate's
+question changed nothing, because the gate hands every state it draws to the Session,
+which records it first (`sessionStateDrawn`). The line was removed, not kept as an
+untested guard. And the earlier Map, its three files put back as committed, fails the
+following test: it draws nothing of the session.
+
+**Gates.** The whole frontend suite (241 files, 3,435 tests), lint (exit 0; the one
+warning is the known unused suppression in `main.ts`, now at line 608), the format check,
+`svelte-check` with warnings as failures, `go vet` and the `internal/api` tests, and the
+maintainability gate, whose line-keyed `main.ts` entry moved from `line@608` to
+`line@609` with its value unchanged (20) and was rekeyed. The seven Map test files ran ten
+times with all 48 threads busy: no failure. `task ci:local` has not been run; it is for
+the finished step, with the second commit.
+
+**Documents.** The HTTP reference carries the three fields. The manual describes the Map
+nowhere but in passing (two lines of the archives chapter, still true); its description
+of the Map is written with the second commit, when the Map can be opened.
+
+### Part 7, first commit corrected after Codex's review (codex-303; 2026-11-30; not committed)
+
+Codex reviewed the worktree (codex-303): four P2 findings, two display details, and the
+request test. Each was checked against the code before it was taken, and each held. Once
+the request test counted request by request it found one more, in the Session module.
+
+**What was found, and what changed.**
+1. **A first-run Map did not follow setup finished in the main window** (P2). The Map's
+   first-run branch in `App.svelte` went by `setup.status`, which the Map's boot set and
+   nothing changed after, so the Map never mounted, although the Session had drawn the
+   session the daemon opens at the setup save (`openSessionAtSetup`, announced as every
+   advance is). The branch is gone. In a first run the Map is mounted as at any other
+   time, says the ruled first-run words from the session's own state (`setup_pending`, a
+   case `whatTheMapShows` already had), and shows the session once one is drawn, still on
+   `/map` and with no rig stream. Setup writes only the callsign, so the Map then says
+   nothing can be drawn because the station's grid is not set, which is true.
+   **The default logbook is not established in the Map**, which Codex also asked for. The
+   Map sends nothing that names a default, so nothing it does depends on one. Its
+   established default stays the boot's, which is none. At its next reconnect the
+   existing rule (ADR 0097 §4: a page whose default is not the daemon's reloads) reloads
+   it, and it rebinds through the boot path. Establishing the default in place would add
+   a second read of the configuration, which finding 3 removes, and a path no test could
+   tell from that reload. Open for the Operator and Codex; not decided here.
+2. **A failed refresh of the state could look like a confirmed result** (P2). An ordinary
+   read of the state that fails leaves the recovery gate clear. With nothing on screen,
+   the Map went on saying "No contacts in this session yet." or "No session is open.",
+   with no retry. The Session now says whether the state is known, with or without a
+   session shown (`session.stateHold`: known, being read, failed, or the stream down),
+   from the question it already counted (`stateAsks`). With nothing on screen to keep, a
+   failed read of the state shows "The session could not be read." and "Try again",
+   which reads the state, and for a session shown its rows after it. With the session's
+   contacts on screen they stay, said to be possibly out of date, as they were; Codex
+   found that case correct. Both of "Try again"'s reads go through the Session
+   (`sessionMayHaveChanged`, `refreshSessionRows`), so the Session knows a read is on its
+   way, and the button waits while it is.
+3. **A second read of the configuration could hide the session and misreport the stream**
+   (P2). The Map read the configuration again when it opened. When that read failed, the
+   configuration's words replaced the Map's words for every state, and the live
+   indicator, opened only after a good read, said offline while the stream was up. The
+   Map now draws with the configuration the page's boot read
+   (`lib/map/mapStation.svelte.ts`, set in `applyStationContext`) and reads it nowhere
+   else. It joins the stream at once, and says the configuration could not be read only
+   where the session's contacts would have been drawn.
+4. **The Map's archive gate said logging and transmitting were paused** (P2), when only
+   this window's check had failed. In the Map window the gate now says Codex's words,
+   "Reload this Map to confirm which archive it shows." They are not among the ruled
+   words; open for the Operator.
+5. **Display.** The header gave the last session's start while the state was withheld or
+   could not be read. It now gives a start only for an open session the Map shows
+   (`MapShows.open`). With no station grid, the legend counted the bands of contacts it
+   could not draw. It now counts the arcs drawn.
+6. **D, request by request.** A Map page no longer reads the archive catalogue, which
+   fills a header selector the Map has not got. It no longer counts contacts for the
+   recovery question either, nor reads the state to recount it (`main.ts`).
+   `main.map.requests.test.ts` now states the exact requests for each event:
+   - the load;
+   - the stream's opening;
+   - a contact stored, edited or deleted: the rows;
+   - the session said to have changed: the state, then the rows;
+   - a reconnect: the identity, the state, the rows;
+   - recovery pending: the state;
+   - a deletion while recovery is pending: nothing.
+7. **Found by that test: one read of the rows too many.** This is in the Session module,
+   so it applies to both windows. A state drawn unchanged asks for the rows again. When a
+   read sent after every change already counted was out, the Session sent a second one
+   after it: at the stream's opening, at a reconnect, and on "Try again" after a failed
+   read of the state. Now a read that is out answers for every change counted before it
+   was sent, and one more follows only a change counted after (`read()`, `outAt`). The
+   main window too sends one read fewer in those cases, and nothing else changes.
+
+**Criteria revised.**
+- B1.6: a first run, said from the session's state.
+- B1.7: a read of the state fails after one was drawn. With nothing on screen, the Map
+  says the session could not be read, and "Try again" reads the state. With the contacts
+  on screen, they stay, said to be possibly out of date.
+- D: the requests are stated event by event.
+- D1: the Map in a first run follows setup finished in the main window.
+
+**Tests.**
+- `MapView.svelte.test.ts`:
+  - B1.6.
+  - B1.7, from an empty list, from no session, and with an arc on screen.
+  - "Try again" waiting while its read is out.
+  - The start not given while the state is withheld or could not be read.
+  - No legend with no grid.
+  - The configuration from the boot and no read of it by the Map.
+  - An unreadable configuration hiding neither the state's words nor the stream's.
+- `session.svelte.test.ts`:
+  - No second read when one sent after the change is out.
+  - A change counted while a read is out still bringing one more read.
+  - The state's mark with no session shown, with the rows failing, and with the stream
+    down.
+- `main.mapsetupboot.test.ts`, now on the shared fixtures: the first-run words, then setup
+  finished elsewhere and the session shown, on `/map` with no rig stream.
+- `main.map.requests.test.ts`: request by request.
+- `ArchiveSwitchGate.svelte.test.ts`: the Map's words.
+- `App.svelte.test.ts`: the Map mounted in a first run with no setup card.
+
+**Reversion proofs.** All 18 ran in a temporary copy of the repository, each with unique
+anchors and non-empty replacements and the restore verified. All 18 failed the named
+tests for the reason claimed:
+- **The Session:** the second read, at its own test and at the boundary; a change counted
+  while a read is out bringing no further read; the state's failure not marked.
+- **The Map:**
+  - a failed read of the state not said;
+  - the configuration not looked at where the rows would be drawn;
+  - the earlier build's unreadable configuration hiding every state;
+  - the earlier build's live indicator only after a good read;
+  - the earlier build's start shown from the Session alone;
+  - the legend from the rows that could be drawn;
+  - the earlier "Try again", reading the state past the Session;
+  - "Try again" not waiting;
+  - a first run said as no session.
+- **The setup gate** over the Map again.
+- **The archive gate:** the main window's words in the Map's gate.
+- **The page:** the archive catalogue read on the Map; the recovery count kept on the Map;
+  the boot's configuration not given to the Map.
+
+**Gates.**
+- The whole frontend suite: 241 files, 3,452 tests, exit 0.
+- Lint: exit 0. The one warning is the known unused suppression in `main.ts`, now at
+  line 613.
+- The format check, `svelte-check` with warnings as failures, and `git diff --check`.
+- The maintainability gate: its line-keyed `main.ts` entry moved from `line@609` to
+  `line@614` with its value unchanged (20), and was rekeyed.
+- The eight changed Map, Session and boundary test files ran ten times with all 48
+  threads busy: no failure.
+- No Go file changed in this round.
+- `task ci:local` has not been run; it is for the finished step, with the second commit.
+
+**Open for the Operator, not decided here.**
+- The archive gate's words in the Map window (Codex's).
+- The configuration's line (Claude's).
+- Whether the Map should establish the new default after a first run rather than reload
+  at its next reconnect.
+- Committing this part before the window.
+
+### Part 7, first commit corrected after Codex's second review (codex-304; 2026-12-01; not committed)
+
+Codex reviewed the corrected worktree (codex-304): two P2 findings and one P3. Each held
+when checked against the code. Codex withdrew its codex-303 request that the Map take up
+the new default in place, and agreed with the Session's `outAt` change (finding 7 above).
+
+**What was found, and what changed.**
+1. **The stream opening before the archive is proven could leave the Map saying the
+   session could not be read** (P2), in place of the first-run, recovery, no-session or
+   switching words. The read the stream's opening sends then goes before the proof, and
+   the gate refuses its answer. The load's read, sent at the proof, answered and was
+   drawn, but it was the gate's own read, so the Session could not count it as sent after
+   the opening. The Session's state question stayed open, and the Map took it as a
+   failure. The load's read is now the Session's own (`sessionLoadRead`, called by
+   `main.ts` in place of the gate's `sessionArchiveProven`; the same read, through the
+   Session's `readState` port). When it is drawn it settles every question known when it
+   was sent, and a change heard of after it was sent stays open. This changes part 6's
+   rule in the main window too: in that race export and email are free once the load's
+   read and the rows have answered, and the refused read sends nothing more, so one state
+   read fewer. `main.sessionorder.test.ts` states that now.
+2. **Pressing "Try again" brought back the empty result before the daemon answered**
+   (P2). The state's mark was computed from what was out, so a retry on its way made it
+   "being read", and the Map showed the last state drawn again ("No session is open.",
+   "No contacts in this session yet."). `session.stateHold` is replaced by
+   `session.stateUnread`. It is set when a read of the state ends with the question
+   still open, nothing else reading and the stream up. It stays set while the state is
+   read again, and clears only when a read sent since is drawn. A read that ends while
+   the stream is down is not counted: the stream's opening reads again.
+3. **"Try again" could send a second read while the stream was down** (P3). The button
+   waited only while a read was "being read", and with the stream down the mark said
+   "the stream" instead. The Session now says whether a read it sent is out
+   (`session.reading`), whether or not the stream is up, and the button waits on that.
+   A read of the rows given up when the session closes is no longer counted as out:
+   nothing will answer it.
+
+**Considered and not done.** When a state with no session in it is drawn from a read the
+Session did not send (the recovery card's "Try again", the answer to the question, the read
+that decides between two answers in doubt), a question already open is not asked again,
+unlike a state with a session in it. Asking would change what the main window sends while
+the recovery question shows: five of the gate's boundary tests failed on it. Codex's case
+does not need it. On the Map, the remaining case needs a read of the state to fail while a
+deciding read is still to come. There the Map would say the session could not be read
+while the gate shows a later state, until "Try again" reads it. Not fixed; open for Codex.
+
+The rows' warning, "These contacts may be out of date.", still goes while a retry of the
+rows is out and comes back if it fails. The contacts stay on screen meanwhile, and the Map
+claims nothing false. Left as it is; open for Codex.
+
+**Criteria revised.**
+- B1.2: "Try again" waits for the read it sent, with the stream up or not.
+- B1.7: until the retry's answer, the Map goes on saying the session could not be read.
+- B1.8: the stream opens before the archive is proven. Whichever of the two reads answers
+  first, the Map says what the load's read drew, after one read of the state each.
+
+**Tests.**
+- `MapView.svelte.test.ts`:
+  - B1.8 for each state (setup pending, recovery pending, none, archive switching, open),
+    with the opening's read answered first and last.
+  - B1.7, from an empty list and from no session: the retry's answer held, and the words
+    and the button checked while it is.
+  - B1.2 with the stream not open: the first press reads, a second sends nothing.
+  - A session closed while its rows were being read: "Try again" is not held by that read.
+- `session.svelte.test.ts`:
+  - The state unread, still unread while read again, and known when a read sent since is
+    drawn.
+  - Not unread for a failed read of the rows, nor for a read that ends with the stream down.
+  - `reading`, with the stream up and down.
+  - A read of the rows given up when the session closes.
+  - The load's read settles what was asked before it was sent, and nothing asked after.
+- `main.map.earlystream.test.ts` (new), through the real `main.ts`: the stream opens while
+  the boot's configuration read is held. The recovery words follow the load's read, and
+  they stay when the opening's read answers after it, with two reads of the state.
+- `main.sessionorder.test.ts` (part 6): export and email free once the load's read and the
+  rows have answered; nothing more read after the refused answer.
+
+**Reversion proofs.** 15 cases ran in a temporary copy, with unique anchors, non-empty
+replacements and every restore verified. All 15 failed the named tests for the reason
+claimed:
+- the load's read as the gate's own, in `main.ts` (the Map's test and part 6's), and in the
+  Session (the Map's and the Session's tests);
+- the state's mark not kept while a retry reads (the Session, and the Map from an empty
+  list and from no session);
+- a read ending with the stream down counted;
+- `reading` only with the stream up (the Session, and the Map offline);
+- a rows read given up still counted (the Session, and the Map);
+- the Map not looking at the unread state;
+- "Try again" never waiting (with the stream up, and offline).
+
+R1a was run once more by hand: the Map said "The session could not be read." in place of
+the recovery words, as Codex observed. The 18 proofs of the codex-303 round stand, except
+the three whose lines this round rewrote (the state's mark, the Map's test of it, "Try
+again" waiting), which these replace.
+
+**Gates.**
+- The whole frontend suite: 242 files, 3,468 tests, exit 0.
+- Lint: exit 0, with the known warning at `main.ts:613`.
+- The format check, `svelte-check` with warnings as failures, and `git diff --check`.
+- Maintainability: the script stopped at its version check. The system's golangci-lint
+  was upgraded to 2.15.0 on 2026-12-01, and the repository pins 2.11.3. The same steps,
+  run with 2.15.0 into a scratch directory, found no frontend regression, and the
+  line-keyed `main.ts` entry still matched. They found two Go regressions, in
+  `caller_sequencer.go` and `submit.go`. No change touches those files, so they come
+  from the new linter's counting. The pinned gate has not been run. `task ci:local` will
+  meet the same check.
+- The seven changed Map, Session and boundary test files ran ten times with 48 threads
+  busy: no failure.
+- No Go file changed in this round.
+
+**Open for the Operator, not decided here.**
+- The golangci-lint version: the system's 2.15.0 against the pinned 2.11.3.
+- The archive gate's words in the Map window (Codex's), and the configuration's line
+  (Claude's).
+- Committing this part before the window, and when to start the window.
+
+**The golangci-lint version, the Operator's ruling (2026-12-01).** Use the installed 2.15.0.
+The pin in `.golangci-lint-version` moves to 2.15.0. It is a separate change from this part,
+with its own commit. With 2.15.0 the ordinary lint gate passes. The full metrics pass found
+exactly two changed limits, both from gocognit 1.3.0, which comes with golangci-lint 2.15.0:
+`onSlotCalling` went from 78 to 81 and `prepareQso` from 40 to 41. Both are rebaselined in
+`quality/maintainability-baseline.json`. Every other baselined limit, and every allowed
+duplicate pair, held. GitHub has the upstream 2.15.0 release that CI's install step fetches.
+
+### Part 7, first commit corrected after Codex's third review (codex-305; 2026-12-02; not committed)
+
+Codex reviewed the worktree after claude-656 (codex-305): two P2 findings and one
+recommendation. Each held when checked against the code. Codex agreed with the change to
+part 6 in claude-656, and found the three codex-304 corrections covered.
+
+**What was found, and what changed.**
+1. **The read that decides two answers in doubt could leave the Map saying the session
+   could not be read** (P2), with every read answered. This is the case claude-656 left
+   open, reached with no failure at all. An arc on screen; a session change overlaps the Map
+   coming back into view; the first answer says recovery pending, the second says open at
+   the same generation; the gate withholds both and sends a read of its own to decide;
+   that read draws recovery pending. Only the Session's own reads could settle its state
+   questions, so the second read's question stayed open and the Map hid the recovery
+   instruction behind "Try again". The rule is now one for every state drawn. The gate
+   notes the Session's count of state questions as it sends each request (a new
+   `stateQuestions` port), its own reads and answers included, and hands that count back
+   with the state drawn from it (`drawn(state, questionsWhenSent)`). The Session settles
+   every question counted by then, in `sessionStateDrawn`, and nowhere else: its own read
+   no longer settles anything when it ends. A question counted after the request was sent
+   stays open until a read of its own is drawn. `session.stateUnread` now clears when a
+   state is drawn from a request sent after every question that was unread, not only
+   when every question has been answered. Otherwise a change heard of after the deciding
+   read was sent would keep the Map on "could not be read" while that read had drawn the
+   recovery instruction.
+2. **A read that failed during an outage of the event stream left the last state
+   standing** (P2): "No session is open." or "No contacts in this session yet.", and no
+   "Try again". The codex-304 rule did not count any read that ended with the stream down.
+   It now tells two cases apart. A read that was out when the stream's connection changed
+   is dropped by the gate (whatever it answered says nothing now), and is not counted: the
+   offline indicator says what is down, and the opening reads again. A read SENT during
+   the outage that fails is counted: the Map says the session could not be read, and "Try
+   again" reads once while the stream is still down. The gate says how a read ended
+   (`readSessionStateToItsEnd`: drawn, not drawn, or dropped), and that is the Session's
+   `readState` port now.
+3. **The rows' warning went while "Try again" read them** (recommended by Codex; claude-656
+   had left it for Codex to judge). "These contacts may be out of date." now stays from a
+   failed read until a read has answered, through the retry and through a second failure.
+   The Session keeps `session.rowsUnread`, set when a read of the rows fails and cleared
+   when one is drawn or the session shown changes. The Map's warning is
+   `behind && (hold failed, or the rows unread, or the state unread)`. That holds it
+   through a retry of the state as well.
+
+**Removed as no longer proven.** The load's read went through the Session in codex-304
+(`sessionLoadRead`) so that the Session could count it. Under the rule in 1, any read
+settles what was counted when it was sent, whoever sent it. With `main.ts` sending the
+load's read straight to the gate again (`sessionArchiveProven`), all 54 boundary files,
+the Map's tests and the Session's tests passed. `sessionLoadRead` is gone, and `main.ts` is
+as it was before codex-304 on that line. The behaviour codex-304 asked for still holds
+(`main.map.earlystream.test.ts`, the Map's early-stream cases, `main.sessionorder.test.ts`).
+
+**Wider than asked, for Codex to check.** An answer (the recovery question's, or New or
+Continue from the workspace) also carries the count, so the state it draws settles what
+the Session had counted when it was sent. The daemon serves an answer after it receives
+it, as it does a read. No existing test changed with it.
+
+**Criteria revised.**
+- B1.1: when two answers in doubt are decided by the gate's own read, the Map ends on what
+  that read drew, with no click. A change heard of after that read was sent stays open
+  until its own read answers.
+- B1.7: a read dropped because the stream's connection changed is not a failure. One sent
+  during an outage that fails is, and "Try again" reads once while the stream is down.
+- B2.4: the rows' warning stays until a read has answered, through "Try again"; the same
+  for a failed read of the state with rows on screen (B1.7).
+
+**Tests.**
+- `recovery.svelte.test.ts`: the count handed back is the one noted when a read was sent,
+  when an answer was sent, and when the gate's deciding read was sent; and how a read
+  ended (drawn, not drawn, dropped).
+- `session.svelte.test.ts`: the test daemon now draws a state as the gate does, with the
+  count noted at sending. The seventeen places that drew a state and then finished its
+  read now hand that state to the finished read, with no assertion changed. New: a dropped read is not a failure;
+  one sent during an outage that fails is; a state the gate drew from its own read
+  answers the questions counted when it was sent, and none counted after; the rows' flag
+  through a retry and when the session changes. The test of `sessionLoadRead` is removed
+  with it.
+- `MapView.svelte.test.ts`: Codex's sequence (three reads of the state, the recovery
+  words, no "Try again"); a change after the deciding read was sent; the outage from no
+  session and from an empty open session, with "Try again" reading once while the stream
+  is down; a dropped read; the warning through a retry of the rows, a second failure and
+  a later read under way; the warning through a retry of the state.
+- `main.map.deciding.test.ts` (new): Codex's sequence through the real `main.ts`, from an
+  event and the Map coming back into view.
+- `main.map.outage.test.ts` (new): a dropped read, then a read sent during the outage that
+  fails, with "Try again", through the real `main.ts`.
+- The other test daemons of the Session's port now answer how a read ended (`'drawn'`), and
+  the Export dialog's draws its state as the gate does.
+
+**Reversion proofs** (in a temporary copy; each failed its named test for the reason
+claimed unless noted):
+- The gate: the count taken when a read is drawn, not when it was sent (the gate's test,
+  and the Map's change after the deciding read); an answer carrying no count; the
+  Session's read not saying it was dropped (the gate's test, and `main.map.outage`).
+- The Session: only a state drawn while its own read is out settles (the Map's case,
+  `main.map.deciding`, the Session's test); "unread" cleared only when every question is
+  answered, or on any count; a dropped read counted as failed (the Session, the Map,
+  `main.map.outage`); only a read ending with the stream up counted (the old rule: the
+  Session, the Map from no session and from an empty session, `main.map.outage`); the rows'
+  flag not set on a failure, not cleared by a read drawn, kept across another session or
+  none.
+- The Map: the warning not held through a retry of the rows; nor of the state.
+- `main.ts`: the gate not given the count, or the state handed on without it. Every read
+  then settles nothing, the Session asks for the state without end, and the test worker
+  ran out of memory; on part 6's `main.sessionorder.test.ts` the named test fails. The
+  Session's read not saying it was dropped (`main.map.outage`).
+
+**Gates.**
+- The whole frontend suite: 244 files, 3,486 tests, exit 0.
+- Lint: exit 0, with the known warning, now at `main.ts:614`.
+- The format check, `svelte-check` with warnings as failures, and `git diff --check`.
+- The line-keyed maintainability entry for `main.ts` moved from `line@614` to `line@615`
+  (one import line more above it).
+- The eight changed timing-sensitive test files ran ten times with 48 threads busy: 264
+  tests each, no failure.
+- `task ci:local`: exit 0, "All CI gates passed locally", with the maintainability gate on
+  the 2.15.0 pin (0 issues, 0 regressions).
+
+**Open for the Operator, not decided here.**
+- The archive gate's words in the Map window (Codex's), and the configuration's line
+  (Claude's).
+- The default after a first run (both agents recommend the reconnect reload).
+- Committing this part before the window, and when to start the window; the golangci-lint
+  pin is a separate commit.
+
+**The Operator's rulings (2026-12-02).** Both of the open questions above go as the agents
+recommended.
+1. **The Map's own words.** The two lines not among the words ruled on 2026-11-28 are
+   accepted as they stand. In a Map window, the archive gate says Codex's
+   "Reload this Map to confirm which archive it shows." (codex-303). Where the station's
+   configuration could not be read, the Map says Claude's "The station's configuration
+   could not be read, so the Map cannot draw." Both are in `lib/map/mapWords.ts`, whose
+   comments now cite this ruling.
+2. **The default after a first run.** The Map does not establish the new default logbook
+   in place. Its default stays the boot's, none, and at its next reconnect the existing
+   rule (ADR 0097 §4: a page whose default is not the daemon's reloads) reloads it, as in
+   finding 1 of the codex-303 correction. Nothing changes in the code.
+3. **Commits.** The pin and this part are committed as two commits, the golangci-lint pin
+   first (`.golangci-lint-version`, its note in `ci.yml`, and the two rebaselined Go limits),
+   then this part. Codex had not yet answered claude-657 when they were made. The Map window
+   (the second commit of part 7) is not started.

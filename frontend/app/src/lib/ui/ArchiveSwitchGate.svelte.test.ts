@@ -21,6 +21,7 @@ import {
     _resetArchivesForTests,
     _setReloadForTests,
 } from '../config/archives.svelte';
+import { navigate } from '../router.svelte';
 
 // The unresolved-switch gate covers every view and offers exactly one way out.
 beforeEach(() => _resetArchivesForTests());
@@ -102,6 +103,44 @@ describe('ArchiveSwitchGate stop controls', () => {
         await fireEvent.click(screen.getByRole('button', { name: 'Stop tune' }));
         await new Promise((r) => setTimeout(r, 0));
         expect(sent).toEqual([false]);
+    });
+});
+
+// W-0029 part 7, D2 (codex-302): each window checks the archive for itself, and
+// the Map is a window into the session that offers no control. In the Map the
+// gate shows its words and "Reload now", and never a stop: by the window's
+// role, not because its flags happen to be false (a Map page opens neither the
+// rig stream nor FT8's). So the flags are set here, and still no stop appears.
+describe('ArchiveSwitchGate in the Map window', () => {
+    afterEach(() => navigate('operate'));
+
+    it('offers "Reload now" and no stop, even with FT8 armed and a tune keyed', async () => {
+        let reloads = 0;
+        _setReloadForTests(() => reloads++);
+        navigate('map');
+        ft8State.tx.armed = true;
+        rig.tuneActive = true;
+        archivesState.switchUnresolved = true;
+        render(ArchiveSwitchGate);
+        flushSync();
+        expect(screen.getByRole('alertdialog')).toHaveTextContent('Archive binding unproven');
+        expect(screen.getAllByRole('button').map((b) => b.textContent.trim())).toEqual([
+            'Reload now',
+        ]);
+        await fireEvent.click(screen.getByRole('button', { name: 'Reload now' }));
+        expect(reloads).toBe(1);
+    });
+
+    // codex-303: only this window failed its check, and the main window may be
+    // logging and transmitting as it should. The Map says what it knows.
+    it('says what this Map knows, and not that logging and transmitting are paused', () => {
+        navigate('map');
+        archivesState.switchUnresolved = true;
+        render(ArchiveSwitchGate);
+        flushSync();
+        const gate = screen.getByRole('alertdialog');
+        expect(gate).toHaveTextContent('Reload this Map to confirm which archive it shows.');
+        expect(gate).not.toHaveTextContent(/paused|transmitting|Logging/);
     });
 });
 

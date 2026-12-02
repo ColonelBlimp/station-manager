@@ -33,6 +33,10 @@ type memberRowView struct {
 	Country  string `json:"country"`
 	Comment  string `json:"comment"`
 	Emailed  *bool  `json:"emailed"`
+	// Pointers: a location left out (a contact with none) is not an empty one.
+	Gridsquare *string `json:"gridsquare"`
+	Lat        *string `json:"lat"`
+	Lon        *string `json:"lon"`
 }
 
 type membersView struct {
@@ -108,6 +112,54 @@ func TestSessionPanel_TheMembersRead(t *testing.T) {
 	if row.Call == "" || row.QsoDate != "20261120" || row.TimeOn == "" || row.Band != "20m" || row.Mode != "SSB" ||
 		row.RstSent != "59" || row.RstRcvd != "59" || row.Revision == nil || row.Emailed == nil || *row.Emailed {
 		t.Fatalf("a row is %+v; want the panel's columns, an edit counter, and not emailed", row)
+	}
+}
+
+// W-0029 part 7 (the operator's ruling 3, 2026-11-28): the Map draws the
+// Session's own rows, so a member carries the contact's grid and coordinates as
+// the contact's own record gives them. A member with no location is still a
+// member, and its location is left out, not given as empty.
+func TestSessionPanel_AMemberCarriesItsGridAndCoordinates(t *testing.T) {
+	b := newMemberBed(t, true)
+	b.mustBeAdmitted(lifeA)
+	located := b.logADIF(lifeA, b.def, b.logbook,
+		"<CALL:6>G4LOCT<BAND:3>20m<MODE:3>SSB<FREQ:6>14.210<QSO_DATE:8>20261120<TIME_ON:4>1001"+
+			"<GRIDSQUARE:6>IO91WM<LAT:11>N051 30.000<LON:11>W000 07.500<EOR>")
+	if located.status != http.StatusCreated || located.stored != "stored" {
+		t.Fatalf("the located contact: %+v", located)
+	}
+	bare := b.live(lifeA)
+
+	var got membersView
+	if status := b.read(lifeA, "/v1/operating-session/members", &got); status != http.StatusOK {
+		t.Fatalf("the members read answered %d", status)
+	}
+	byUUID := map[string]memberRowView{}
+	for _, m := range *got.Members {
+		byUUID[m.UUID] = m
+	}
+	var record struct {
+		Gridsquare string `json:"gridsquare"`
+		Lat        string `json:"lat"`
+		Lon        string `json:"lon"`
+	}
+	if status := b.read(lifeA, "/v1/qso/"+b.uuidOf(located.id), &record); status != http.StatusOK {
+		t.Fatalf("the contact's own read answered %d", status)
+	}
+	if record.Gridsquare == "" || record.Lat == "" || record.Lon == "" {
+		t.Fatalf("the contact's record has no location to carry: %+v", record)
+	}
+	m, ok := byUUID[b.uuidOf(located.id)]
+	if !ok || m.Gridsquare == nil || m.Lat == nil || m.Lon == nil ||
+		*m.Gridsquare != record.Gridsquare || *m.Lat != record.Lat || *m.Lon != record.Lon {
+		t.Fatalf("the located member is %+v; want grid %q, lat %q, lon %q, as its record has them", m, record.Gridsquare, record.Lat, record.Lon)
+	}
+	n, ok := byUUID[b.uuidOf(bare)]
+	if !ok {
+		t.Fatalf("a member with no location is missing from %+v", *got.Members)
+	}
+	if n.Gridsquare != nil || n.Lat != nil || n.Lon != nil {
+		t.Fatalf("a member with no location gives one: %+v", n)
 	}
 }
 

@@ -18,6 +18,7 @@ import {
     sessionControlStands,
     sessionMayHaveChanged,
     sessionStateDrawn,
+    sessionStateQuestions,
     sessionStreamLost,
     sessionStreamReopened,
     setSessionPorts,
@@ -61,6 +62,7 @@ import {
     setFt8AdmissionGate,
 } from './lib/operate/ft8.svelte';
 import { setStationInfo, setLogbookCount } from './lib/operate/station.svelte';
+import { setMapStation } from './lib/map/mapStation.svelte';
 import {
     loadArchives,
     archiveEntryLock,
@@ -97,7 +99,7 @@ import {
 import { toasts } from './lib/ui/toasts.svelte';
 import { setup, setSetupSave } from './lib/setup.svelte';
 import {
-    readSessionState,
+    readSessionStateToItsEnd,
     recoveryContactDeleted,
     recoveryContactStored,
     recoveryStreamLost,
@@ -424,8 +426,12 @@ function applyStationContext(c: StationContext): void {
     // writes to and which rig is configured (both config, not CAT — visible before
     // the rig connects).
     setStationInfo({ logbookName: c.logbookName, rigName: c.rigName });
+    // The Map draws with this configuration and reads it no more (codex-303).
+    setMapStation({ configOk: c.configOk, grid: c.myGrid, bandColors: c.mapBandColors });
     // Seed the header's live logbook count now that the default-logbook id is known.
-    refreshLogbookCount();
+    // Not on the Map: it has no header to count in, and it reads only what it
+    // shows (W-0029 part 7, criterion D).
+    if (router.view !== 'map') refreshLogbookCount();
     // Station identity (operator / grid / callsign) → the setters shared with the
     // Settings save path, applied via the one helper so they can't drift.
     applyStationIdentity(c.operator, c.myGrid, c.stationCallsign);
@@ -439,17 +445,17 @@ function applyStationContext(c: StationContext): void {
         cqToTop: c.ft8CqToTop,
         hideHashedCalls: c.ft8HideHashed,
     });
-    // Not in a settled Map tab: the full-window map renders no header chip, Rig
-    // panel or alarm banner, so the rig stream there held a browser connection
-    // for nothing (dogfood 2026-09-11/13: six streams across two tabs hit the
-    // per-host cap; operator ruling 2026-09-14, W-0012). A Map tab boots on /map
-    // and never routes elsewhere without a reload — EXCEPT while first-run setup
-    // is still needed: the welcome card covers the route and its "Open Settings"
-    // exit renders the shell in place (7126ab64 review P2), so the skip waits
-    // for setup_complete. Build identity (W-0004 AC3) rides the rig stream by
-    // ratified placement; a Map tab is now the no-CAT case for it — the tab
-    // title's DEV marker refreshes on the next reload, accepted (review P3).
-    const settledMapTab = router.view === 'map' && c.setupComplete;
+    // Not on the Map: the full-window map renders no header chip, Rig panel or
+    // alarm banner, so the rig stream there would hold a connection for nothing
+    // (dogfood 2026-09-11/13; operator ruling 2026-09-14, W-0012). A Map page
+    // boots on /map and never routes elsewhere without a reload. Since W-0029
+    // part 7 that holds in a first run too: the Map shows no setup card and so
+    // no way into Settings, and follows setup finished in the main window (the
+    // operator's ruling of 2026-11-28, codex-303; it said so before only once
+    // setup was complete, 7126ab64 review P2). Build identity
+    // (W-0004 AC3) rides the rig stream by ratified placement; the Map is the
+    // no-CAT case for it (review P3).
+    const settledMapTab = router.view === 'map';
     if (c.catEnabled && !rigEventsOpen && !settledMapTab) {
         rigEventsOpen = true;
         // rig-meters routes to the TX-drive store here (ADR 0045: coupling in
@@ -544,7 +550,8 @@ void bootArchiveScoped(
         const context = fetchStationContext();
         const [c] = await Promise.all([
             context,
-            loadArchives(),
+            // The catalogue fills the header's selector; the Map has none (D).
+            router.view === 'map' ? Promise.resolve(true) : loadArchives(),
             bootDefaultChange(context.then((ctx) => (ctx.configOk ? ctx.logbookUuid : null))),
         ]);
         applyStationContext(c);
@@ -743,8 +750,12 @@ function enrichmentExtras(call: string, myGrid: string) {
 // and at every reopening (onOpen fires at both), which finds a change made
 // while it was down; and again on each operating_session.changed. The load's
 // own read is made when the boot's bracket has proven the archive
-// (sessionArchiveProven, above): nothing is drawn before that proof, nothing
-// read before it is used, and a state older than the one shown is never drawn.
+// (sessionArchiveProven, above): nothing is drawn before that proof, nothing read
+// before it is used, and a state older than the one shown is never drawn. What
+// it draws answers every question the Session had counted when it was sent, as
+// every state the gate draws does (stateQuestions, below): so it answers for a
+// stream that opened before the proof, whose read was refused (codex-304,
+// codex-305).
 //
 // The Session panel's rows ride it as well (W-0029 part 6, B). Every state the
 // gate draws is handed to the Session (drawn), which reads that session's rows.
@@ -769,10 +780,17 @@ setRecoveryPorts({
     read: fetchOperatingSession,
     answer: answerOperatingSession,
     archive: boundArchive,
-    drawn: (state) => {
-        sessionStateDrawn(state);
-        continueStateDrawn(state);
+    drawn: (state, questionsWhenSent) => {
+        sessionStateDrawn(state, questionsWhenSent);
+        // Continue's list belongs to the main window's panel. The Map is a
+        // window into the session and offers no control, so it does not ask
+        // whether there is anything to continue (W-0029 part 7, criterion D).
+        if (router.view !== 'map') continueStateDrawn(state);
     },
+    // Every request the gate sends, the Session's reads and its own, notes how
+    // many questions of the state the Session had counted: the state drawn
+    // from it answers those (codex-305).
+    stateQuestions: sessionStateQuestions,
     control: sessionControlStands,
     // A state answered for another archive than the one proven goes to the sink
     // every write from another archive goes to: it starts the archive check.
@@ -790,7 +808,7 @@ setContinuePorts({
 });
 setSessionPorts({
     readRows: fetchSessionMembers,
-    readState: readSessionState,
+    readState: readSessionStateToItsEnd,
     archive: boundArchive,
 });
 openLogEvents({
@@ -815,9 +833,12 @@ openLogEvents({
         // Session is: a read of the state the Session then sends is sent after
         // the contact was counted, so its answer is current. With the question
         // showing, no session is shown and a deletion reads nothing below.
+        // The Map asks no question and states no count, so it counts nothing
+        // and reads nothing for one (W-0029 part 7, D; codex-303).
+        const counts = router.view !== 'map';
         const joined = p.operating_session_id !== undefined && p.operating_session_id !== '';
-        if (event === 'qso.stored' && joined) recoveryContactStored();
-        if (event === 'qso.deleted') recoveryContactDeleted();
+        if (counts && event === 'qso.stored' && joined) recoveryContactStored();
+        if (counts && event === 'qso.deleted') recoveryContactDeleted();
         // A deleted contact may have been a closed session's: its count in
         // Continue's list is then lower, with no generation moved.
         if (event === 'qso.deleted') continueContactDeleted();
@@ -828,7 +849,7 @@ openLogEvents({
     // own read), which knows from this moment that its rows may be stale.
     onSessionChanged: sessionMayHaveChanged,
     onReconnect: () => {
-        refreshLogbookCount();
+        if (router.view !== 'map') refreshLogbookCount(); // no header count on the Map
         void verifyArchiveGeneration();
     },
 });

@@ -1639,7 +1639,7 @@ describe('Ft8BandActivity worked-vs-engaged toast wording', () => {
             const sent: ((a: SessionRowsReadLike) => void)[] = [];
             setSessionPorts({
                 readRows: () => new Promise<SessionRowsReadLike>((r) => sent.push(r)),
-                readState: () => Promise.resolve(true),
+                readState: () => Promise.resolve('drawn' as const),
                 archive: () => TEST_ARCHIVE,
             });
             return sent;

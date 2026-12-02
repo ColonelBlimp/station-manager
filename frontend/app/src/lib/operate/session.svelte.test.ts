@@ -11,6 +11,7 @@ import {
     sessionDisplayTime,
     setSessionPorts,
     sessionStateDrawn,
+    sessionStateQuestions,
     refreshSessionRows,
     sessionContactStored,
     sessionStreamReopened,
@@ -21,6 +22,7 @@ import {
     type DrawnSessionState,
     type SessionRowLike,
     type SessionRowsReadLike,
+    type StateReadEnd,
 } from './session.svelte';
 import {
     _reloadArchiveStoresForTests,
@@ -82,8 +84,11 @@ function open(
 class Daemon {
     readonly sent: ((a: SessionRowsReadLike) => void)[] = [];
     /** One for each read of the state asked for: call it when that read has
-     *  finished, with true when it answered and its state was drawn. */
-    readonly stateDone: ((drawn?: boolean) => void)[] = [];
+     *  finished. With a state, it answered and the gate drew that state: it is
+     *  handed to the Session with the count of questions noted when the read
+     *  was sent, as the gate hands it. With 'dropped', the event stream's
+     *  connection changed while it was out. With nothing, it drew nothing. */
+    readonly stateDone: ((how?: DrawnSessionState | 'dropped') => void)[] = [];
     stateReads = 0;
     bound: string | null = ARCHIVE;
 
@@ -92,8 +97,16 @@ class Daemon {
             readRows: () => new Promise<SessionRowsReadLike>((resolve) => this.sent.push(resolve)),
             readState: () => {
                 this.stateReads++;
-                return new Promise<boolean>((resolve) =>
-                    this.stateDone.push((drawn) => resolve(drawn === true))
+                const questionsWhenSent = sessionStateQuestions();
+                return new Promise<StateReadEnd>((resolve) =>
+                    this.stateDone.push((how) => {
+                        if (how === undefined || how === 'dropped') {
+                            resolve(how ?? 'undrawn');
+                            return;
+                        }
+                        sessionStateDrawn(how, questionsWhenSent);
+                        resolve('drawn');
+                    })
                 );
             },
             archive: () => this.bound,
@@ -124,6 +137,20 @@ beforeEach(() => {
 });
 
 describe('the rows are the daemon’s (A)', () => {
+    // W-0029 part 7: the Map draws these rows, so each keeps its grid and
+    // coordinates; a row with none has none, and is a row all the same.
+    it("keeps each contact's grid and coordinates for the Map", async () => {
+        sessionStateDrawn(open(S1, 4));
+        await daemon.answer(
+            1,
+            rows(S1, 4, [row('K2B', { gridsquare: 'FN31', lat: '41.5', lon: '-73.0' }), row('G4A')])
+        );
+        expect(session.qsos.map((q) => [q.callsign, q.gridsquare, q.lat, q.lon])).toEqual([
+            ['K2B', 'FN31', '41.5', '-73.0'],
+            ['G4A', undefined, undefined, undefined],
+        ]);
+    });
+
     it('shows the open session’s contacts in the daemon’s order, in the panel’s shape', async () => {
         sessionStateDrawn(open(S1, 4));
         expect(session.rows).toBe('loading');
@@ -516,8 +543,7 @@ describe('what is said while the page waits after a failed read (B7)', () => {
     it('when that state read draws the new session, its rows are read and nothing is called failed', async () => {
         sessionStateDrawn(open(S1, 4));
         await daemon.answer(1, rows(S2, 5, [row('K2B')]));
-        sessionStateDrawn(open(S2, 5)); // the state read drew it
-        daemon.stateDone[0](true);
+        daemon.stateDone[0](open(S2, 5)); // the state read drew it
         await settle();
 
         expect(session.rows).toBe('loading');
@@ -575,8 +601,7 @@ describe('the rows are behind what the page knows', () => {
         sessionStreamReopened(); // what happened while it was down is not known
         expect(session.behind).toBe(true);
         await daemon.answer(2, rows(S1, 4, [row('G4A')]));
-        sessionStateDrawn(open(S1, 4));
-        daemon.stateDone[0](true);
+        daemon.stateDone[0](open(S1, 4));
         await settle();
         expect(session.behind).toBe(false);
     });
@@ -614,8 +639,7 @@ describe('behind as soon as the page knows the rows may be another session’s, 
         await daemon.answer(3, rows(S1, 4, [row('G4A')])); // taken before the change: proves nothing
         expect(session.behind).toBe(true);
 
-        sessionStateDrawn(open(S2, 5)); // the state read drew the new session
-        daemon.stateDone[0](true);
+        daemon.stateDone[0](open(S2, 5)); // the state read drew the new session
         await settle();
         expect(session.behind).toBe(true); // its rows are not read yet
         const last = daemon.sent.length;
@@ -630,12 +654,42 @@ describe('behind as soon as the page knows the rows may be another session’s, 
         await daemon.answer(1, rows(S1, 4, [row('G4A')]));
 
         sessionMayHaveChanged();
-        sessionStateDrawn(open(S1, 4)); // the same session at the same generation
-        daemon.stateDone[0](true);
+        daemon.stateDone[0](open(S1, 4)); // the same session at the same generation
         await settle();
         expect(session.behind).toBe(true);
         expect(daemon.sent).toHaveLength(2); // a read was sent after the announcement
         await daemon.answer(2, rows(S1, 4, [row('G4A')]));
+        expect(session.behind).toBe(false);
+    });
+
+    // codex-303, counted request by request: a read already out that was sent
+    // after everything the page has counted answers for the state drawn too.
+    it('when the state turns out unchanged while a read sent after the change is out, no second read is sent', async () => {
+        sessionStateDrawn(open(S1, 4));
+        await daemon.answer(1, rows(S1, 4, [row('G4A')]));
+
+        sessionStreamLost();
+        sessionStreamReopened(); // the rows are read again (2), and the state
+        expect(daemon.sent).toHaveLength(2);
+        daemon.stateDone[0](open(S1, 4)); // the same session at the same generation
+        await settle();
+        await daemon.answer(2, rows(S1, 4, [row('G4A')]));
+        await settle();
+        expect(daemon.sent).toHaveLength(2);
+        expect(session.behind).toBe(false);
+    });
+
+    it('a change counted while a read is out still brings one more read after it', async () => {
+        sessionStateDrawn(open(S1, 4));
+        await daemon.answer(1, rows(S1, 4, [row('G4A')]));
+
+        refreshSessionRows(); // read 2 is out
+        refreshSessionRows(); // counted after it was sent
+        sessionStateDrawn(open(S1, 4));
+        await daemon.answer(2, rows(S1, 4, [row('G4A')]));
+        expect(daemon.sent).toHaveLength(3);
+        await daemon.answer(3, rows(S1, 4, [row('G4A'), row('K2B')]));
+        expect(daemon.sent).toHaveLength(3);
         expect(session.behind).toBe(false);
     });
 
@@ -657,8 +711,7 @@ describe('behind as soon as the page knows the rows may be another session’s, 
         expect(daemon.stateReads).toBe(2);
         await daemon.answer(2, rows(S1, 4, [row('G4A')])); // the rows: still this session
         expect(session.behind).toBe(true); // rows alone do not say the workspace may act
-        sessionStateDrawn(open(S1, 4));
-        daemon.stateDone[1](true); // and the state: still open, for this app
+        daemon.stateDone[1](open(S1, 4)); // and the state: still open, for this app
         await settle();
         expect(session.behind).toBe(false);
     });
@@ -688,8 +741,7 @@ describe('behind as soon as the page knows the rows may be another session’s, 
         expect(session.hold).toBe('reading');
         const last = daemon.sent.length;
         await daemon.answer(last, rows(S1, 4, [row('K2B'), row('G4A')]));
-        sessionStateDrawn(open(S1, 4));
-        daemon.stateDone[0](true);
+        daemon.stateDone[0](open(S1, 4));
         await settle();
         expect(session.behind).toBe(false);
         expect(calls()).toEqual(['K2B', 'G4A']);
@@ -742,13 +794,12 @@ describe('what a matching list of contacts does not settle', () => {
         expect(session.hold).toBe('reading');
 
         // The state: recovery pending. The workspace is replaced by the question.
-        sessionStateDrawn({
+        daemon.stateDone[0]({
             archiveId: ARCHIVE,
             generation: 4,
             state: 'recovery_pending',
             session: { id: S1, openedAt: '2026-11-25T09:15:00Z', sittingStartedAt: null },
         });
-        daemon.stateDone[0](true);
         await settle();
         expect(calls()).toEqual([]);
         expect(session.behind).toBe(false); // there is nothing here to export
@@ -763,8 +814,7 @@ describe('what a matching list of contacts does not settle', () => {
         await daemon.answer(2, rows(S1, 4, [row('G4A')]));
         expect(session.behind).toBe(true);
 
-        sessionStateDrawn(open(S1, 4));
-        daemon.stateDone[0](true);
+        daemon.stateDone[0](open(S1, 4));
         await settle();
         expect(session.behind).toBe(false);
     });
@@ -775,7 +825,7 @@ describe('what a matching list of contacts does not settle', () => {
 
         sessionStreamReopened();
         await daemon.answer(2, rows(S1, 4, [row('G4A')]));
-        daemon.stateDone[0](false);
+        daemon.stateDone[0]();
         await settle();
         expect(session.behind).toBe(true);
         expect(session.hold).toBe('failed');
@@ -783,8 +833,7 @@ describe('what a matching list of contacts does not settle', () => {
         refreshSessionRows(); // "Read again"
         expect(daemon.stateReads).toBe(2);
         await daemon.answer(3, rows(S1, 4, [row('G4A')]));
-        sessionStateDrawn(open(S1, 4));
-        daemon.stateDone[1](true);
+        daemon.stateDone[1](open(S1, 4));
         await settle();
         expect(session.behind).toBe(false);
     });
@@ -799,7 +848,7 @@ describe('a state question left open is asked again when a session comes to be s
     it('asks for the state itself, and is released when that answers', async () => {
         sessionStateDrawn({ archiveId: ARCHIVE, generation: 3, state: 'none', session: null });
         sessionStreamReopened();
-        daemon.stateDone[0](false); // the check at the opening failed
+        daemon.stateDone[0](); // the check at the opening failed
         await settle();
         expect(daemon.stateReads).toBe(1);
 
@@ -809,8 +858,7 @@ describe('a state question left open is asked again when a session comes to be s
         expect(session.behind).toBe(true);
         expect(session.hold).toBe('reading');
 
-        sessionStateDrawn(open(S1, 4));
-        daemon.stateDone[1](true);
+        daemon.stateDone[1](open(S1, 4));
         await settle();
         expect(session.behind).toBe(false);
         expect(daemon.stateReads).toBe(2); // and it does not go on asking
@@ -837,13 +885,12 @@ describe('a state read that is out when a session is drawn, and then settles not
         await daemon.answer(1, rows(S1, 4, [row('G4A')]));
         expect(session.hold).toBe('reading');
 
-        daemon.stateDone[0](false); // refused: it was sent before the proof
+        daemon.stateDone[0](); // refused: it was sent before the proof
         await settle();
         expect(daemon.stateReads).toBe(2); // asked again, now that it can be answered
         expect(session.hold).toBe('reading');
 
-        sessionStateDrawn(open(S1, 4));
-        daemon.stateDone[1](true);
+        daemon.stateDone[1](open(S1, 4));
         await settle();
         expect(session.behind).toBe(false);
         expect(session.hold).toBe('');
@@ -856,7 +903,7 @@ describe('a state read that is out when a session is drawn, and then settles not
 
         sessionStreamReopened();
         await daemon.answer(2, rows(S1, 4, [row('G4A')]));
-        daemon.stateDone[0](false); // the daemon could not be read
+        daemon.stateDone[0](); // the daemon could not be read
         await settle();
         await settle();
 
@@ -879,8 +926,7 @@ describe('before the event stream has opened for the first time', () => {
 
         sessionStreamReopened(); // the first opening
         await daemon.answer(2, rows(S1, 4, [row('K2B'), row('G4A')]));
-        sessionStateDrawn(open(S1, 4));
-        daemon.stateDone[0](true);
+        daemon.stateDone[0](open(S1, 4));
         await settle();
         expect(session.behind).toBe(false);
         expect(calls()).toEqual(['K2B', 'G4A']);
@@ -898,8 +944,7 @@ describe('rows and state that go on disagreeing', () => {
         await daemon.answer(1, rows(S1, 5, [row('K2B')])); // the rows say generation 5
         expect(daemon.stateReads).toBe(1);
 
-        sessionStateDrawn(open(S1, 4)); // the state says 4, again
-        daemon.stateDone[0](true);
+        daemon.stateDone[0](open(S1, 4)); // the state says 4, again
         await settle();
         expect(daemon.sent).toHaveLength(2); // the rows are read once more
 
@@ -916,8 +961,7 @@ describe('rows and state that go on disagreeing', () => {
     it('asking again starts over, and can succeed', async () => {
         sessionStateDrawn(open(S1, 4));
         await daemon.answer(1, rows(S1, 5, []));
-        sessionStateDrawn(open(S1, 4));
-        daemon.stateDone[0](true);
+        daemon.stateDone[0](open(S1, 4));
         await settle();
         await daemon.answer(2, rows(S1, 5, []));
         await settle();
@@ -929,8 +973,7 @@ describe('rows and state that go on disagreeing', () => {
         expect(daemon.stateReads).toBe(2); // so the state is asked again: it starts over
         expect(session.hold).toBe('reading');
 
-        sessionStateDrawn(open(S1, 5)); // and this time the state has moved on to 5
-        daemon.stateDone[1](true);
+        daemon.stateDone[1](open(S1, 5)); // and this time the state has moved on to 5
         await settle();
         const last = daemon.sent.length;
         await daemon.answer(last, rows(S1, 5, [row('G4A')]));
@@ -1036,5 +1079,167 @@ describe('a control whose outcome is not drawn holds what acts on the rows', () 
 
         expect(session.control).toBe('unknown');
         expect(session.behind).toBe(false); // there are no rows to be behind
+    });
+});
+
+// The Map says what it knows of the session (W-0029 part 7, codex-303). An
+// ordinary read of the state that fails leaves the recovery gate clear, so the
+// state drawn before it is still the gate's. With no rows on screen nothing is
+// "behind", yet that state is no longer known: the Session says so, and goes on
+// saying so while it is read again, until a read sent since is drawn (codex-304).
+describe('whether the state the page asked for is known', () => {
+    const none = (generation: number): DrawnSessionState => ({
+        archiveId: ARCHIVE,
+        generation,
+        state: 'none',
+        session: null,
+    });
+
+    it('with no session shown: unread once a read ends drawing nothing, still unread while it is read again, known when a read sent since is drawn', async () => {
+        sessionStateDrawn(none(4));
+        expect(session.stateUnread).toBe(false);
+
+        sessionMayHaveChanged();
+        expect(session.stateUnread).toBe(false); // being read: nothing has failed
+        daemon.stateDone[0](); // the read finished and drew nothing
+        await settle();
+        expect(session.stateUnread).toBe(true);
+        expect(session.behind).toBe(false); // no rows: none are behind
+
+        sessionMayHaveChanged(); // asked again ("Try again")
+        expect(session.stateUnread).toBe(true); // nothing has answered yet
+        daemon.stateDone[1](open(S1, 5));
+        await settle();
+        expect(session.stateUnread).toBe(false);
+    });
+
+    it('with a session shown it is the state, not the rows: a failed read of the rows leaves it known', async () => {
+        sessionStateDrawn(open(S1, 4));
+        await daemon.answer(1, rows(S1, 4, []));
+        refreshSessionRows();
+        await daemon.answer(2, { kind: 'error', message: 'busy' });
+        expect(session.rows).toBe('failed');
+        expect(session.stateUnread).toBe(false);
+    });
+
+    // codex-305: what the stream's loss drops is not a failure; a read sent
+    // during the outage that fails is one.
+    it('a read dropped because the connection changed while it was out is not said to have failed', async () => {
+        sessionStateDrawn(none(4));
+        sessionMayHaveChanged();
+        sessionStreamLost();
+        daemon.stateDone[0]('dropped');
+        await settle();
+        expect(session.stateUnread).toBe(false);
+    });
+
+    it('a read sent while the event stream is down that fails is said to have failed', async () => {
+        sessionStateDrawn(none(4));
+        sessionStreamLost();
+        sessionMayHaveChanged(); // the Map shown again during the outage
+        daemon.stateDone[0](); // the daemon answered 503
+        await settle();
+        expect(session.stateUnread).toBe(true);
+        expect(session.reading).toBe(false); // "Try again" may read, with the stream still down
+    });
+
+    // codex-305: the gate's own reads answer the Session's questions too. The
+    // read that decides two answers in doubt is the gate's, sent when no read
+    // is out; what it draws answers every question counted when it was SENT.
+    it('a state the gate drew from its own read answers the questions counted when that read was sent', async () => {
+        sessionStateDrawn(none(4));
+        sessionMayHaveChanged(); // question 1
+        sessionMayHaveChanged(); // question 2
+        daemon.stateDone[0](none(4)); // the first answers question 1
+        daemon.stateDone[1](); // the second is withheld: answers in doubt
+        await settle();
+        expect(session.stateUnread).toBe(true);
+        const deciding = sessionStateQuestions(); // the gate sends its own read now
+        expect(deciding).toBe(2);
+        sessionStateDrawn(none(4), deciding); // and draws its answer
+        expect(session.stateUnread).toBe(false);
+        expect(daemon.stateReads).toBe(2); // nothing more is asked
+    });
+
+    it('nor a question counted after the read was sent', async () => {
+        sessionStateDrawn(none(4));
+        sessionMayHaveChanged(); // question 1
+        daemon.stateDone[0](); // fails
+        await settle();
+        expect(session.stateUnread).toBe(true);
+        const deciding = sessionStateQuestions(); // a read the gate sends now
+        sessionMayHaveChanged(); // question 2, read 2
+        sessionStateDrawn(none(4), deciding); // the gate's read draws
+        expect(session.stateUnread).toBe(false); // what had failed is answered
+        daemon.stateDone[1](); // question 2's own read fails
+        await settle();
+        expect(session.stateUnread).toBe(true); // that one was not
+        sessionStateDrawn(none(4), deciding); // a state drawn from before it says nothing of it
+        expect(session.stateUnread).toBe(true);
+    });
+
+    it('says whether a read it sent is out, whether or not the event stream is up', async () => {
+        _resetSessionForTests({ streamOpen: false });
+        daemon.connect();
+        expect(session.reading).toBe(false);
+        sessionMayHaveChanged();
+        expect(session.reading).toBe(true);
+        daemon.stateDone[0]();
+        await settle();
+        expect(session.reading).toBe(false);
+
+        _resetSessionForTests();
+        daemon.connect();
+        sessionStateDrawn(open(S1, 4));
+        expect(session.reading).toBe(true); // its rows
+        await daemon.answer(1, rows(S1, 4, []));
+        expect(session.reading).toBe(false);
+    });
+
+    // A read of the rows that is given up is no longer out: the session it was
+    // for has gone, and nothing waits for its answer.
+    // codex-305: rows on screen whose refresh failed stay "possibly out of
+    // date" while they are read again, until a read answers.
+    it('rows whose read failed stay unread while they are read again, until a read answers', async () => {
+        sessionStateDrawn(open(S1, 4));
+        await daemon.answer(1, rows(S1, 4, [row('G4A')]));
+        expect(session.rowsUnread).toBe(false);
+        refreshSessionRows();
+        await daemon.answer(2, { kind: 'error', message: 'busy' });
+        expect(session.rowsUnread).toBe(true);
+        refreshSessionRows(); // "Try again"
+        expect(session.reading).toBe(true);
+        expect(session.rowsUnread).toBe(true); // still: nothing has answered
+        await daemon.answer(3, { kind: 'error', message: 'busy' });
+        expect(session.rowsUnread).toBe(true);
+        refreshSessionRows();
+        await daemon.answer(4, rows(S1, 4, [row('G4A')]));
+        expect(session.rowsUnread).toBe(false);
+    });
+
+    it('rows unread go with the session they were of', async () => {
+        sessionStateDrawn(open(S1, 4));
+        await daemon.answer(1, rows(S1, 4, [row('G4A')]));
+        refreshSessionRows();
+        await daemon.answer(2, { kind: 'error', message: 'busy' });
+        expect(session.rowsUnread).toBe(true);
+        sessionStateDrawn(open(S2, 5));
+        expect(session.rowsUnread).toBe(false);
+
+        await daemon.answer(3, rows(S2, 5, [row('K2B')]));
+        refreshSessionRows();
+        await daemon.answer(4, { kind: 'error', message: 'busy' });
+        expect(session.rowsUnread).toBe(true);
+        sessionStateDrawn(none(6));
+        expect(session.rowsUnread).toBe(false);
+    });
+
+    it('a read of the rows given up when the session closes is not still out', async () => {
+        sessionStateDrawn(open(S1, 4));
+        await daemon.answer(1, rows(S1, 4, []));
+        refreshSessionRows(); // read 2, held
+        expect(session.reading).toBe(true);
+        sessionStateDrawn(none(5));
+        expect(session.reading).toBe(false);
     });
 });

@@ -77,6 +77,31 @@ describe('ArchiveSwitchGate covers the Map branch', () => {
     });
 });
 
+// W-0029 part 7, D1 (the operator's ruling of 2026-11-28): in a first run the
+// Map shows no setup card, and so no way into Settings and the shell. It is the
+// Map, mounted as at any other time: what it says comes from the session's
+// state, which it follows when setup is finished in the main window (codex-303;
+// MapView.svelte.test.ts and main.mapsetupboot.test.ts).
+describe('the Map in a first run', () => {
+    beforeEach(() => {
+        _resetSetupForTests();
+        _resetArchivesForTests();
+        document.title = '';
+    });
+    afterEach(() => navigate('operate'));
+
+    it('is the Map, with no setup card and no Settings', async () => {
+        setup.status = 'needed';
+        navigate('map');
+        render(App);
+        expect(await screen.findByTestId('map-title', {}, { timeout: 10_000 })).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Welcome to Station Manager' })).toBeNull();
+        expect(screen.queryByRole('button', { name: /Settings/ })).toBeNull();
+        expect(screen.queryByRole('link', { name: /Settings/ })).toBeNull();
+        expect(document.title).not.toContain('Welcome');
+    });
+});
+
 // ADR 0087: opening Settings clears nothing — only Activate's own prompt may
 // discard this window's entry — and the saved-QSO recovery is gone, so no page
 // offers an Unlogged QSOs control (the Map toolbar carried one).

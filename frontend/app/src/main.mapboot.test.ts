@@ -65,19 +65,17 @@ describe('main.ts: a Map tab holds the log stream only', () => {
         window.history.replaceState({}, '', `${base}/map`);
         document.body.innerHTML = '<div id="app"></div>';
         await import('./main');
-        // Boot settles once station context has been applied (the count seed).
-        await vi.waitFor(() =>
-            expect(requests.filter((u) => u === '/v1/logbook/1/count')).toHaveLength(1)
-        );
+        // Boot settles once station context has been applied: the session's
+        // state is read after it (the Map reads no header count, W-0029 part 7).
+        await vi.waitFor(() => expect(requests).toContain('/v1/operating-session'));
         // The map route lazy-loads MapView (its own chunk: basemap + d3-geo).
-        // That import is still in flight when the count seed lands, and on a
-        // slow runner it can resolve AFTER this file's only test has finished
-        // and vitest has torn the jsdom environment down — surfacing as an
-        // EnvironmentTeardownError from d3-geo (CI run 35516449552,
-        // 2026-09-20). Wait for the view to mount so the chunk is loaded
-        // before the environment goes away.
+        // On a slow runner that import can resolve AFTER this file's only test
+        // has finished and vitest has torn the jsdom environment down —
+        // surfacing as an EnvironmentTeardownError from d3-geo (CI run
+        // 35516449552, 2026-09-20). Wait for the view to mount so the chunk is
+        // loaded before the environment goes away.
         await vi.waitFor(() =>
-            expect(document.querySelector('h1')?.textContent).toBe('Contacts Map')
+            expect(document.querySelector('[data-testid="map-title"]')).not.toBeNull()
         );
     });
     afterAll(() => {

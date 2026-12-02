@@ -304,7 +304,7 @@
                 />
             {/each}
             {#each drawnArcs as a (a.key)}
-                <g data-testid="arc">
+                <g data-testid="arc" data-key={a.key}>
                     <path
                         d={a.d}
                         class="fill-none"
