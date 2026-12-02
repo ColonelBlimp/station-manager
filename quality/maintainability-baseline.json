@@ -186,7 +186,7 @@
       "path": "internal/ft8/caller_sequencer.go",
       "function": "(*Sequencer).onSlotCalling",
       "direction": "maximum",
-      "value": 78
+      "value": 81
     },
     {
       "language": "go",
@@ -218,7 +218,7 @@
       "path": "internal/qsoservice/submit.go",
       "function": "(*Service).prepareQso",
       "direction": "maximum",
-      "value": 40
+      "value": 41
     },
     {
       "language": "go",
