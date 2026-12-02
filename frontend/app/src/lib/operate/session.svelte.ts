@@ -245,6 +245,13 @@ let stateAsksRead = 0;
 // The count of state questions when session.stateUnread was last set: a state
 // drawn from a request sent at or after it answers what was then unread.
 let unreadAt = 0;
+// The highest count of state questions at which a read of the state that has
+// ended without drawing (it failed, or the gate withheld its answer) was SENT,
+// since no read was last out. Whether it has been answered is judged when the
+// last read out ends, however that one ends: an older read dropped for its
+// connection after it does not take the failure back (the clean-room review
+// of 859f1272). A state drawn from a request sent at or after it answers it.
+let failedAt = 0;
 // The event stream is open. False until it has opened for the first time, and
 // whenever it is down: changes cannot be announced then, so nothing read can
 // be known to be current until the stream is open and the reads are made again.
@@ -284,6 +291,7 @@ function mark(): void {
 // state question known when its request was SENT, whoever sent it.
 function readState(): Promise<StateReadEnd> {
     if (ports === null) return Promise.resolve('undrawn');
+    const sentAt = stateAsks;
     stateReads++;
     mark();
     let end: StateReadEnd = 'undrawn';
@@ -292,6 +300,7 @@ function readState(): Promise<StateReadEnd> {
         .then((e) => (end = e))
         .finally(() => {
             stateReads--;
+            if (end === 'undrawn') failedAt = Math.max(failedAt, sentAt);
             const open = stateAsks > stateAsksRead;
             if (open && stateAgain && stateReads === 0) {
                 // The read that was out settled nothing (it failed, or the
@@ -305,11 +314,15 @@ function readState(): Promise<StateReadEnd> {
             }
             // Unread from the moment a read ends with a question still open
             // and nothing reading. A read dropped for its connection did not
-            // fail: the stream changed, and its opening reads (codex-305).
-            if (open && stateReads === 0 && end !== 'dropped') {
+            // fail: the stream changed, and its opening reads (codex-305). A
+            // read that ended undrawn before it, and that no state drawn since
+            // has answered, did.
+            const failed = end !== 'dropped' || failedAt > stateAsksRead;
+            if (open && stateReads === 0 && failed) {
                 session.stateUnread = true;
                 unreadAt = stateAsks;
             }
+            if (stateReads === 0) failedAt = 0;
             mark();
         });
 }
@@ -710,6 +723,7 @@ export function _resetSessionForTests(opts: { streamOpen?: boolean } = {}): void
     stateAsks = 0;
     stateAsksRead = 0;
     unreadAt = 0;
+    failedAt = 0;
     session.stateUnread = false;
     session.rowsUnread = false;
     forget();

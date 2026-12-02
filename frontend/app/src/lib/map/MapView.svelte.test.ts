@@ -658,6 +658,37 @@ describe('MapView: a read of the state during an outage (B1.7)', () => {
         expect(shown()).toBe(MAP_WORDS.none);
         expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     });
+
+    // The clean-room review of 859f1272: the two reads out at once. The one
+    // sent before the loss is dropped; the one sent during the outage fails.
+    // The failure is said whichever of them ends last.
+    for (const last of ['the older read', 'the failed read'] as const) {
+        it(`a read sent during the outage fails while one sent before the loss is out: the Map says so, ${last} ending last`, async () => {
+            render(MapView);
+            await showing(stateOf('none', 4));
+            let older!: (a: SessionReadLike) => void;
+            stateAnswers.push(new Promise<SessionReadLike>((r) => (older = r)));
+            sessionMayHaveChanged(); // sent with the stream up
+            await settle();
+            loseStream();
+            let failing!: (a: SessionReadLike) => void;
+            stateAnswers.push(new Promise<SessionReadLike>((r) => (failing = r)));
+            sessionMayHaveChanged(); // the Map shown again during the outage
+            await settle();
+            const first = last === 'the older read' ? failing : older;
+            const second = last === 'the older read' ? older : failing;
+            const answerOf = (f: typeof older): SessionReadLike =>
+                f === failing
+                    ? { kind: 'error', message: 'Service Unavailable' }
+                    : { kind: 'ok', state: stateOf('none', 4) };
+            first(answerOf(first));
+            await settle();
+            second(answerOf(second));
+            await settle();
+            expect(shown()).toBe(MAP_WORDS.unreadable);
+            expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+        });
+    }
 });
 
 // codex-304: the event stream can open before the boot has proven the archive.

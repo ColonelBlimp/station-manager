@@ -8010,3 +8010,63 @@ recommended.
    first (`.golangci-lint-version`, its note in `ci.yml`, and the two rebaselined Go limits),
    then this part. Codex had not yet answered claude-657 when they were made. The Map window
    (the second commit of part 7) is not started.
+
+### Part 7, first commit: the clean-room review of 859f1272 (2026-12-02; corrected, not committed)
+
+The two commits were made on the Operator's word: `d859b70b` (the golangci-lint pin;
+its review found nothing) and `859f1272` (this part). The clean-room review of
+`859f1272` found one P2, and it held when checked against the code.
+
+**What was found.** Whether a failed read of the state is said depended on which read
+ended last. The Map's catch-up on being shown again reads the state even while a read is
+out (`sessionMayHaveChanged`), so two can be out at once. In the review's order:
+1. A read is sent with the stream up.
+2. The stream is lost.
+3. The Map is shown again, and a second read is sent during the outage.
+4. The second read fails while the first is still out. Nothing is said, since a read is
+   still out.
+5. The first read ends dropped for its connection. Nothing is said, since a dropped read
+   says nothing (codex-305).
+
+The Map went on saying "No session is open." with no "Try again", although a read sent
+during the outage had failed. The codex-305 tests ran the two outcomes one after the
+other, never together.
+
+**What changed.** A read of the state that ends without drawing notes the count of state
+questions at which it was SENT (`failedAt` in `session.svelte.ts`, the highest since no
+read was last out). When the last read out ends, the state is unread if a question is
+still open, and either this read did not end dropped, or a failure noted before it has not
+been answered by a state drawn since (`failedAt > stateAsksRead`). Once no read is out, the
+note is cleared, since the latch then carries what failed. So a failure is said whichever
+read ends last, and a read dropped later neither brings back a failure that has been
+answered nor moves which state answers one that has been said.
+
+**Tests,** each seen to fail first where the committed code was wrong:
+- `session.svelte.test.ts`:
+  - the review's order (failed on `859f1272`);
+  - a failure that a state drawn since has answered, not said when a later read is
+    dropped;
+  - a read dropped after a failure was said, not changing which state answers it.
+- `MapView.svelte.test.ts`, the real gate and Session: both reads out at once, ending in
+  either order. With the older ending last, it failed on `859f1272` with "No session is
+  open." where "The session could not be read." was expected.
+
+**Reversion proofs,** in a temporary copy of `frontend/app`. All five failed their named
+test for the reason claimed:
+- the committed rule (only the last read judged): the Session test, and the Map test;
+- any failure since no read was out, answered or not;
+- the note kept past the moment no read is out;
+- the failure noted at its end rather than at its send.
+
+**Gates.**
+- The whole frontend suite: 244 files, 3,491 tests.
+- `svelte-check` with warnings as failures.
+- Lint: exit 0, with the known warning at `main.ts:614`.
+- The format check and `git diff --check`.
+- The maintainability gate: 0 regressions.
+- The eight timing-sensitive Map, Session and boundary test files ran ten times with 48
+  threads busy: 269 tests each, no failure.
+- `task ci:local`: exit 0, "All CI gates passed locally".
+
+**Open for the Operator, not decided here.** Committing this correction, and when to start
+the Map window.

@@ -1143,6 +1143,54 @@ describe('whether the state the page asked for is known', () => {
         expect(session.reading).toBe(false); // "Try again" may read, with the stream still down
     });
 
+    // The clean-room review of 859f1272: a failure is said whichever read ends
+    // last. An older read dropped after it does not take it back; a failure a
+    // state drawn since has answered is not brought back by a read dropped later.
+    it('a read sent during the outage that fails is said to have failed when an older read, out since before the loss, is dropped after it', async () => {
+        sessionStateDrawn(none(4));
+        sessionMayHaveChanged(); // sent with the stream up
+        sessionStreamLost();
+        sessionMayHaveChanged(); // the Map shown again during the outage
+        daemon.stateDone[1](); // the daemon answered 503
+        await settle();
+        expect(session.stateUnread).toBe(false); // the older read is still out
+        daemon.stateDone[0]('dropped');
+        await settle();
+        expect(session.stateUnread).toBe(true);
+        expect(session.reading).toBe(false);
+    });
+
+    it('a failure a state drawn since has answered is not said when a later read is dropped', async () => {
+        sessionStateDrawn(none(4));
+        sessionMayHaveChanged(); // read 1, question 1
+        sessionMayHaveChanged(); // read 2, question 2
+        sessionMayHaveChanged(); // read 3, question 3
+        daemon.stateDone[0](); // read 1 fails
+        daemon.stateDone[1](none(4)); // read 2 draws: questions 1 and 2 answered
+        await settle();
+        expect(session.stateUnread).toBe(false);
+        sessionStreamLost();
+        daemon.stateDone[2]('dropped'); // read 3 goes with the connection
+        await settle();
+        expect(session.stateUnread).toBe(false);
+    });
+
+    it('a read dropped after a failure was said does not change which state answers it', async () => {
+        sessionStateDrawn(none(4));
+        sessionMayHaveChanged(); // read 1, question 1
+        daemon.stateDone[0](); // fails
+        await settle();
+        expect(session.stateUnread).toBe(true);
+        const gates = sessionStateQuestions(); // a read the gate sends now, at question 1
+        sessionMayHaveChanged(); // read 2, question 2
+        sessionStreamLost();
+        daemon.stateDone[1]('dropped'); // read 2 goes with the connection
+        await settle();
+        expect(session.stateUnread).toBe(true); // what failed is not answered yet
+        sessionStateDrawn(none(4), gates); // the gate's read draws: it answers question 1
+        expect(session.stateUnread).toBe(false);
+    });
+
     // codex-305: the gate's own reads answer the Session's questions too. The
     // read that decides two answers in doubt is the gate's, sent when no read
     // is out; what it draws answers every question counted when it was SENT.
