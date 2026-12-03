@@ -18,13 +18,16 @@
 //     on /map when the daemon answers, with the main window untouched;
 //  6. (E5) a daemon restart: the two windows share one admission, and the Map comes back;
 //  7. (E6, E5, E8) closed by itself, only the Map goes: no exit, no disarm, no admission; asked
-//     for again it opens afresh, with no admission, at the default size.
+//     for again it opens afresh, with no admission, at the main window's size and not the size
+//     it was closed at. The main window's size, not 1400x900 as such: both are made from the
+//     same options, and a screen smaller than that holds every window to its own size (hosted
+//     CI on 2b51dc77 opened the Map at 1280x900).
 // PASSES only if every check holds. Run: npm run check:map-shell (xvfb-run -a without a display).
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, screen } from 'electron';
 import { startHarness } from '../harness/server.mjs';
 import { isWaitingPage } from '../src/waiting.mjs';
 import { makeIdentity } from './identity.mjs';
@@ -132,9 +135,11 @@ async function runMapShell({ launched, externalOpened, permissionAsks, genuine, 
         );
 
         // 1. (E1) The main page asks for the Map.
+        const mainSize = main.getSize(); // the same options as the Map's; never resized here
         await openFrom(main, '/map?x=1#arc');
         const map = await until(() => maps.current(), 'the Map window');
         await until(async () => (await pageOf(map)) === '/map', 'the Map page');
+        const freshSize = map.getSize(); // for step 7
         check(
             "Asked for from the main page, the shell opens the Map window on the Map's own address, whatever the link carried",
             map.webContents.getURL() === mapAddress && windows() === 2,
@@ -352,6 +357,12 @@ async function runMapShell({ launched, externalOpened, permissionAsks, genuine, 
         const admittedBefore = admissions();
         const mainLoadsBefore = served('/').length;
         map.setSize(900, 700);
+        // The Map must take another size, or this screen cannot tell a new Map from this one.
+        await until(
+            () => map.getSize().join() !== freshSize.join(),
+            'the Map to take another size'
+        );
+        const closedSize = map.getSize();
         map.close();
         await until(() => maps.current() === null, 'the Map to close');
         await sleep(500);
@@ -369,15 +380,16 @@ async function runMapShell({ launched, externalOpened, permissionAsks, genuine, 
         await openFrom(main, '/map');
         const again = await until(() => maps.current(), 'the Map opened again');
         await until(async () => (await pageOf(again)) === '/map', 'the Map page again');
-        const [width, height] = again.getSize();
+        const size = again.getSize();
+        const area = screen.getPrimaryDisplay().workAreaSize;
         check(
-            'Asked for again, the Map opens afresh with no admission, at the default size and not the size it was closed at',
+            "Asked for again, the Map opens afresh with no admission, at the main window's size and not the size it was closed at",
             again !== map &&
                 again.webContents.getURL() === mapAddress &&
                 admissions() === admittedBefore &&
-                width === 1400 &&
-                height === 900,
-            `size ${width}x${height}; admissions ${admissions()}`
+                freshSize.join() === mainSize.join() &&
+                size.join() === mainSize.join(),
+            `size ${size.join('x')}; first ${freshSize.join('x')}; main ${mainSize.join('x')}; closed at ${closedSize.join('x')}; screen ${area.width}x${area.height}; admissions ${admissions()}`
         );
     } catch (e) {
         check('Scenario completed', false, e.message);

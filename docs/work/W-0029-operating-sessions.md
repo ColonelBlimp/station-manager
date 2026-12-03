@@ -8235,3 +8235,38 @@ on the Map stands as drafted, and the Map window was committed on this word as o
 the Map") and the window's size (the main window's 1400 by 900, minimum 1024 by 640) are
 committed as built; neither was ruled on separately. Whether to add `check:c4a` to
 `scripts/ci-local.sh` remains open, as a separate change.
+
+### Part 7, second commit: hosted CI red on 2b51dc77, and the Map-shell check corrected (2026-12-03; not committed)
+
+The Operator said "push", and `2b51dc77` was pushed. Hosted CI (run 47056833027) failed at
+the step that runs the desktop shell's scenarios against fixture harnesses, on one check of
+`check:map-shell`, the last: "Asked for again, the Map opens afresh with no admission, at
+the default size and not the size it was closed at — size 1280x900; admissions 2". Every
+later step was skipped. The other 18 checks, and the A1, C1, C1d-shell, C2b and C4a
+scenarios before it, passed.
+
+**Cause.** The check asked for 1400 by 900 as such. A window larger than the screen is held
+to it, and the hosted runner runs the scenarios under `xvfb-run`, on a virtual screen;
+`task ci:local` runs them on the real display when there is one, as here, so it never met
+a small screen. Measured here, not on the runner: under `xvfb-run` with a 1280 by 1024
+screen the check fails exactly as on the runner (1280x900); with 1920 by 1080 all 19 checks
+pass. That the runner's screen is 1280 wide is an inference from those two results. The
+shell is not at fault: both windows are made from the same options.
+
+**What changed** (the scenario only). The check now holds the reopened Map to the main
+window's size, which is made from the same options and which the scenario never resizes,
+and so does the first Map; and to a size other than the one the Map was closed at. Before
+it closes the Map, the scenario waits for the Map to take another size, so a screen that
+could not tell the two apart fails the run rather than passing it. The detail names the
+sizes and the screen.
+
+**Runs.** 19 checks pass under `xvfb-run` at 1280 by 1024 (Map 1280x900), 1920 by 1080
+(1400x900) and 640 by 480 (1024x640, the minimum), and on this machine's display (1400x900).
+**Reversion proofs** in a temporary copy, each failing that check and no other: the Map
+reopened at the size it was closed at (at 1280 by 1024, "size 1024x700"); the Map made at
+1200 by 800 (at 1280 by 1024 and at 1920 by 1080, "first 1200x800" against the main
+window's): PROVED. Nothing else holds the windows' 1400 by 900 itself (A1 holds the main
+window's minimum); this check held it only on a screen that big.
+
+**Gates.** Desktop lint and format; `task ci:local` on the corrected tree, 2026-12-03: exit 0
+(Map-shell 19 checks on this machine's display, Map 14).
