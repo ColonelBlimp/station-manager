@@ -123,8 +123,8 @@
                     </ul>
                 </li>
 
-                <!-- Bottom utilities: Map (own browser tab — the map is a standalone
-                     time-window view, second-monitor by design; ADR 0049 rejection) +
+                <!-- Bottom utilities: Map (a window of its own, which the desktop
+                     shell opens for this link's request; W-0029 part 7, E) +
                      Manual (separate zero-JS site, ADR 0036) + collapse toggle +
                      build chip + theme toggle. -->
                 <li class="mt-auto -mx-2">
@@ -133,7 +133,7 @@
                         target="_blank"
                         rel="noopener"
                         class="nav-item"
-                        title="Open the contacts map in a new tab"
+                        title="Open the Map"
                     >
                         <svg
                             class="size-6 shrink-0"

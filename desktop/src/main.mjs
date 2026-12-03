@@ -192,6 +192,13 @@ if (!app.requestSingleInstanceLock()) {
                 app.exit(ok ? 0 : 1);
                 return;
             }
+            // W-0029 part 7, E9: the Map window, against a real smd (SM_DESKTOP_SMD), in a
+            // temporary working directory with synthetic data and free ports; never the station.
+            if (scenario === 'map') {
+                const ok = await (await import('../test/scenario-map.mjs')).runMap();
+                app.exit(ok ? 0 : 1);
+                return;
+            }
             // W-0027 A3: the app's close, against a real smd (SM_DESKTOP_SMD), in a temporary
             // working directory with synthetic data and free ports; never the station. It
             // hands each launch to the handlers above as the app's own, and for its last step
@@ -261,6 +268,23 @@ if (!app.requestSingleInstanceLock()) {
                 const first = launch(undefined);
                 mainWindow = first.win;
                 const ok = await s.run({ first, launch });
+                await s.cleanup();
+                app.exit(ok ? 0 : 1);
+                return;
+            }
+            // W-0029 part 7, E: the Map window, against a synthetic install and a TLS fixture
+            // that answers as smd does with its check and its admission on.
+            if (scenario === 'map-shell') {
+                const s = await (await import('../test/scenario-map-shell.mjs')).setupMapShell();
+                const launched = launchTrusted({
+                    env: s.env,
+                    offscreen: true,
+                    openExternal: externalOpener((url) => externalOpened.push(url)),
+                    retryMs: 300,
+                    onPermission: (a) => permissionAsks.push(a),
+                });
+                mainWindow = launched.win;
+                const ok = await s.run({ launched, externalOpened, permissionAsks });
                 await s.cleanup();
                 app.exit(ok ? 0 : 1);
                 return;

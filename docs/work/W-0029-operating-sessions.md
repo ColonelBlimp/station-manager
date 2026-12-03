@@ -8070,3 +8070,168 @@ test for the reason claimed:
 
 **Open for the Operator, not decided here.** Committing this correction, and when to start
 the Map window.
+
+### Part 7, second commit: the Map window, how E is met (2026-12-02; built; not committed)
+
+The Operator, 2026-12-02, after the push of `64b0ce54`: "charge on...". The criteria are E
+above, as ruled on 2026-11-28. This is the mechanism, chosen before the tests, in the shell
+only (`desktop/`). The page is unchanged but for the sidebar link's title.
+
+1. **How the Map is asked for (E1).** The page already asks with an ordinary link,
+   `target="_blank"` to `/map` (`Sidebar.svelte`). The shell sees it in the main window's
+   new-window handler. A request on the pinned origin whose path is `/map` opens the Map
+   window, or brings it forward. What the shell loads is its own `{origin}/map`, never the
+   address asked for, so a query or a fragment adds nothing. The handler still refuses
+   every window. Any other request is refused as now, an external `https` link to the
+   default browser. The Map window's own handler refuses everything, the Map included.
+2. **The protections (E2)** are those of the session and of the window. The Map window is
+   made in the launch's own session, so the pin, the request filter, the credential with
+   the lifetime, the redirect refusal and the marker watch all hold for it unchanged. The
+   window's own guards are the main window's: the same `webPreferences` (sandbox, context
+   isolation, no Node, no webview, no spellchecker), no webview attached, the start-up trace,
+   and the new-window handler of point 1.
+3. **It stays the Map (E3).** A navigation of the Map window is allowed only to `/map` on
+   the origin. That is how its page reloads ("Reload now", the default's reload at a
+   reconnect: `reloadPage` navigates to the same address). Another page of the origin is
+   refused, and an address off the origin goes to the default browser if it is `https`. A
+   failed load returns it to the waiting page, and the waiting loop brings back `/map`
+   (`returnToWaitingOnFailure` with the Map's address). The Map's page has no link to
+   another view, so a change of route inside the page cannot arise from it.
+4. **At most one (E4).** The shell keeps the one Map window. Asked for again, it is
+   restored if minimised, shown and focused. Once closed, the next request makes a new one.
+5. **The app's lifetime (E5).** Opening and raising the Map send nothing but the page's own
+   requests. Its waiting loop takes the launch's one admission (`admitNow`), which joins an
+   admission in progress and, for a lifetime already current, only reads. So after a daemon
+   restart the two windows share one admission, and the Map loads `/map` once it is made.
+6. **Closing the Map (E6)** is the window's own close. The close question and the exit
+   report belong to the main window's close, which the Map's does not run.
+7. **The app's close (E7).** The close flow's window (`hide`, `show`, `destroy`) is both
+   windows. The question comes before anything is hidden, so a cancel leaves the Map as it
+   was. A confirmed close hides both, and a close given back (the first kind's Cancel)
+   shows both. An exit sent and not acknowledged destroys both before its box.
+8. **Size and place (E8)** are not remembered. The Map opens at the main window's default
+   size, with its minimum.
+
+**Tests.** The rules of points 1, 3 and 4, and the close's two windows, are tested in
+`node --test` with fake windows. A new fixture scenario runs the real shell, a TLS fixture
+answering as smd does: the Map asked for from the main page and again, the refusals, the
+protections, the navigations, a failed load and a daemon restart with one admission, the
+Map closed and opened again. E9 is a scenario against a real `smd`.
+
+**What was built.** `desktop/src/mapwindow.mjs` holds the rules without Electron: what is
+the Map's address, the new-window handler, the one Map window, and the close's two windows
+(`bothWindows`). `window.mjs` gives the main window the handler that asks for the Map;
+`launch.mjs` makes the Map window in the launch's session with `mainWindowOptions` and hands
+the close flow both windows. `externalOpener` moved to `hardening.mjs` (re-exported from
+`window.mjs`) so that the unit tests need no Electron. On the page, only the sidebar link's
+title and its comment changed (the title test was seen to fail first).
+
+**Tests.** `desktop/test/mapwindow.test.mjs`, 13 tests with fake windows. `check:map-shell`,
+18 checks against a TLS fixture (E1 to E6 and E8 in the real shell). `check:map`, 14
+checks against a real `smd` (E9, and E7 in the real app): the Map opened from the sidebar;
+contacts logged with both windows open; `smd` stopped, a contact of the same minute imported
+with `smd import`, and started again, with one admission for both windows; a passive
+observer in each window recording the session id and member UUIDs the page consumed, equal
+in both and equal to `smd`'s; the panel's members, the Map's arcs (exactly the located
+members) and counts, and the band filter; New, after which both windows read the new
+session and the Map empties; the Map closed by itself and opened again with no admission;
+the app's close with the Map open, cancelled and then confirmed with the exit's answer
+lost, both windows gone before the box. The scenario also shows that its fixture tells the
+two behaviours apart: the import is in the logbook, located, on 20m and of the same minute,
+returned by the read the Map made before it followed the session, so a Map that read by
+time would draw and count it.
+
+**Reversion proofs,** each in a temporary copy of `desktop/`, the change seen applied, the
+check that names the claim seen failing, and the copy matching the tree afterwards:
+- in `check:map-shell`: the main window not asking for the Map (S1), a second request
+  making a second window (S2), the Map loading another page of the origin (S3), the Map
+  allowed to open windows (S4), a failed load not waiting (S5), the Map reloaded before
+  the admission (S6), the Map without the sandbox (S7), the Map in a session of its own
+  (S8): each PROVED;
+- in the unit tests: the Map on any scheme of the origin (U1), not restored when
+  minimised (U2), a webview allowed (U4), the main window destroyed before the Map (U5),
+  the close leaving the Map (U6): each PROVED. U3, a closed Map still held, was NOT
+  PROVED: the `closed` handler that cleared it was redundant, since `current()` asks
+  `isDestroyed()`. It was removed, with a comment saying why nothing is cleared;
+- in `check:map`: the close flow given the main window alone (M1: at the box the main
+  window was gone and the Map was not), the sidebar's request not opening the Map (M2),
+  the Map in a session of its own (M3): each PROVED.
+
+**Gates.** Desktop lint, format and 203 unit tests; `check:map-shell` and `check:map`; the
+app's lint, format, `svelte-check` and 3,491 tests; the maintainability metrics: each
+exit 0. `task ci:local` on the finished tree: exit 0 (Map-shell 18 checks, Map 14). Both scenarios are added to hosted CI, `task ci:local` and (the fixture one)
+`task desktop:check`. No test here races two events or cancels a request, so no stress run.
+
+**Documents.** The manual's Session chapter has a section on the Map (the chapter is
+otherwise still an outline, W-0018). `desktop/README.md` describes the Map window and lists
+the two scenarios. W-0027 records the Map as A2's first piece. The capsule.
+
+**Noticed, not changed.** `scripts/ci-local.sh` does not run `check:c4a`, which hosted CI
+and `task desktop:check` do; it predates this work. Whether the theme follows across the
+two windows (the `'storage'` listener, W-0027's removal inventory) was not checked.
+
+**Open for the Operator, not decided here.**
+- The link's title. It said "Open the contacts map in a new tab", which is false in the
+  app. Claude proposed "Open the Map", and it is built so, to be changed if the Operator
+  words it otherwise.
+- The Map window's size: the main window's 1400 by 900, with its minimum of 1024 by 640.
+- The manual's words for the Map (Claude's draft).
+
+### Part 7, second commit corrected after Codex's review (codex-309; 2026-12-02; not committed)
+
+Codex reviewed the worktree (codex-309) and found one P2, which was checked and stands: the
+Map stayed on `/map` against a navigation, but not against a redirect. A redirect fires
+`will-redirect`, not `will-navigate`, and the handler the Map took from the waiting loop
+(`returnToWaitingOnFailure`) refused only a redirect off the origin; the request filter lets
+a same-origin redirect through. So a load of `/map` answered with a redirect to another page
+of the origin would have put that page in the Map window.
+
+**What changed.** `returnToWaitingOnFailure` takes `follows`, the redirects a window follows:
+by default any address on the origin, as before, so the main window is unchanged; the Map
+passes `isMapAddress`. A main-frame redirect the window does not follow is stopped, and the
+window goes to the waiting page, from which the waiting loop brings `/map` back. Frames
+within the page are not judged, as before. The TLS fixture gained a one-time redirect of
+`/map` (`state.redirectMap`).
+
+**Tests, seen failing first.** A unit test (a redirect of the Map to another page of the
+origin is refused and the Map goes to the waiting page; one to the Map, and one of a frame,
+are followed) failed on the refusal. A `check:map-shell` check (the Map reloaded and
+answered with a redirect to `/other`: `/other` never served, the Map back on `/map`) failed
+with `/other` served once and the Map on it. Both pass now: 14 unit tests, 19 checks.
+
+**Reversion proofs** in a temporary copy: the Map following any redirect on the origin,
+in the unit test and in the scenario; the handler ignoring `follows`; frames judged too: each
+PROVED. A default that follows every redirect was NOT PROVED by `check:c2b`: the session's
+request filter refuses a redirect off the origin at the response first, so the handler's own
+refusal is a second layer that no scenario sees. The default's code is unchanged here.
+
+**A test that hung.** The first run of the frames reversion did not end: the unit test's
+first assertion failed before it destroyed its window, so the waiting loop it had started
+ran on. The test now destroys the window in a `finally`; the reversion fails promptly.
+
+**Gates.** Desktop lint, format and 204 unit tests; `task ci:local` on the corrected tree,
+2026-12-03: exit 0 (Map-shell 19 checks, Map 14; C1d-shell and C2b, which keep the default,
+pass).
+
+**After Codex's check of the correction (codex-311).** Codex found the P2 closed. It also ran
+the main window's default rule on its own, the behaviour `check:c2b` cannot tell from the
+request filter's. That check is now a unit test in `desktop/test/waiting.test.mjs` (a redirect
+on the origin followed, a frame's not judged, one off the origin refused and the window sent
+to waiting). It describes behaviour already there, so it passed at once; two reversions in a
+temporary copy (the default following every redirect, and frames judged) each made it fail:
+PROVED. `desktop/README.md` now says the session's filter lets a same-origin redirect
+through, and which window follows it, as Codex recommended. Desktop lint, format and 205 unit
+tests pass; `task ci:local` ran on the tree before these two edits, which touch a unit test and
+the README only.
+
+**After codex-312.** Codex found that a blank `data:` document would have passed the new test's
+check for the waiting page, and so would the Map test's. Both now assert `isWaitingPage`, which
+recognises only the documents the shell made. With a blank `data:` page loaded in place of the
+waiting page (a reversion in a temporary copy), both fail; with the old pattern they would not.
+
+**The Operator, 2026-12-03: "The manual wording is fine, commit it".** The manual's section
+on the Map stands as drafted, and the Map window was committed on this word as one commit
+(`frontend/app/dist/index.html`, the build's own output, not staged). The link's title ("Open
+the Map") and the window's size (the main window's 1400 by 900, minimum 1024 by 640) are
+committed as built; neither was ruled on separately. Whether to add `check:c4a` to
+`scripts/ci-local.sh` remains open, as a separate change.

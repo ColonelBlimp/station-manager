@@ -27,6 +27,20 @@ export function onOrigin(url, origin) {
     return u.protocol === o.protocol || u.protocol === ws;
 }
 
+/** Hand an external address to the default browser: https only, never file: or other
+ *  scheme handlers (ADR 0102, Consequences). */
+export function externalOpener(open) {
+    return (url) => {
+        let u;
+        try {
+            u = new URL(url);
+        } catch {
+            return;
+        }
+        if (u.protocol === 'https:') open(u.href);
+    };
+}
+
 /** No spellchecker: Electron downloads its Hunspell dictionaries from Google's CDN (found
  *  in the C1 proof's network log: redirector.gvt1.com/.../en-gb-10-1.bdic), a connection off
  *  the machine. Nothing leaves the machine (ADR 0102). */

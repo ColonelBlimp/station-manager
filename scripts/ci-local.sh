@@ -128,6 +128,12 @@ if [ -n "${DISPLAY:-}" ]; then
 else
     ( cd desktop && xvfb-run -a npm run check:c2b )
 fi
+step "Desktop: the Map window (W-0029 part 7; TLS fixtures, synthetic install)"
+if [ -n "${DISPLAY:-}" ]; then
+    ( cd desktop && npm run check:map-shell )
+else
+    ( cd desktop && xvfb-run -a npm run check:map-shell )
+fi
 step "Desktop: the RPM (W-0027 D1): tests, build, content check, production smoke and its reversions"
 task rpm:desktop
 
@@ -232,6 +238,12 @@ if [ -n "${DISPLAY:-}" ]; then
     ( cd desktop && SM_DESKTOP_SMD="$PWD/../build/bin/smd" npm run check:controls )
 else
     ( cd desktop && SM_DESKTOP_SMD="$PWD/../build/bin/smd" xvfb-run -a npm run check:controls )
+fi
+step "Desktop: the Map window against a real smd (W-0029 part 7; temporary working directory, synthetic data, FT8 off)"
+if [ -n "${DISPLAY:-}" ]; then
+    ( cd desktop && SM_DESKTOP_SMD="$PWD/../build/bin/smd" npm run check:map )
+else
+    ( cd desktop && SM_DESKTOP_SMD="$PWD/../build/bin/smd" xvfb-run -a npm run check:map )
 fi
 step "Tools: the verified client, the Cabrillo reader and the tune probe (fixtures only; nothing keyed)"
 python3 -I scripts/smd_client_test.py

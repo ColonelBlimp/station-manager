@@ -86,10 +86,12 @@ The automated A1 and C1 checks use the built-in fixture harness (`harness/server
 
 - renderers are sandboxed and context-isolated, with no Node and no `<webview>`;
 - requests reach only the served origin (others are cancelled), and a page can neither navigate
-  away nor open windows;
+  away nor open windows (it can ask for the Map, which the shell opens: see the Map window below);
 - a redirect that would leave the served origin is refused at the response, before it is
-  followed, so the address it names is never connected to; one that stays on the origin is
-  followed (the C2b check holds this: no TCP connection at a second and a third listener);
+  followed, so the address it names is never connected to; the session's filter lets one that
+  stays on the origin through (the C2b check holds this: no TCP connection at a second and a
+  third listener). The main window follows it; the Map window follows only a redirect to the
+  Map (below);
 - an external address goes to the default browser only when it is `https:`;
 - every Electron permission is denied by default (both handlers, and device access);
 - the main window's minimum size is 1024x640;
@@ -146,6 +148,26 @@ Closing the window is a confirmed exit (ADR 0102 ruling 6; W-0027 A3; `src/closi
 
 `npm run check:close` shows all of this in the real app against a real `smd`.
 
+## The Map window (W-0029 part 7; ADR 0102 ruling 2)
+
+The sidebar's **Map** link asks for `/map` in a new window. The shell refuses every page request
+for a window, and for that one opens its own Map window, or brings forward the one open
+(`src/mapwindow.mjs`).
+
+- There is at most one. It is made in the launch's own session, so the pin, the request filter,
+  the credential with the app lifetime and the daemon watch hold for it as for the main window.
+  It has the main window's preferences and size (1400x900, minimum 1024x640); its size and place
+  are not remembered.
+- It stays the Map: it loads `/map` on the pinned origin and no other page, by a navigation or a
+  redirect, and opens no windows. An external `https:` address goes to the default browser.
+- After a failed load it shows the waiting page and comes back once the app is admitted to the
+  daemon; after a daemon restart the two windows share one admission.
+- Closing the Map closes only the Map. Closing the app closes both, and both are gone before the
+  box that says the daemon did not confirm.
+
+`npm run check:map-shell` proves this against TLS fixtures. `npm run check:map` shows it in the
+real app against a real `smd`, with the two windows showing the same session.
+
 ## Commands
 
 ```sh
@@ -159,12 +181,14 @@ SM_DESKTOP_SMD=../build/bin/smd npm run check:c1d   # C1d acceptance against a r
 npm run check:c2b                       # C2b: the operating credential, TLS fixtures
 SM_DESKTOP_SMD=../build/bin/smd npm run check:close # A3: the app's close against a real, already-built smd
 SM_DESKTOP_SMD=../build/bin/smd npm run check:controls # W-0029: the Session panel's New and Continue, same
+npm run check:map-shell                 # W-0029: the Map window, TLS fixtures
+SM_DESKTOP_SMD=../build/bin/smd npm run check:map   # W-0029: the Map window against a real smd
 npm run test:unit                       # discovery, connection, mode, trace and page logic, no Electron
 npm run lint && npm run format:check
 ```
 
 From the repository root, `task desktop:check` runs lint, format, the unit tests and the A1, C1,
-C1d-shell and C2b scenarios. `task desktop:check:c1d` builds the static `smd` (rebuilding the SPA)
+C1d-shell, C2b, C4a and Map-shell scenarios. `task desktop:check:c1d` builds the static `smd` (rebuilding the SPA)
 and runs the real-`smd` acceptance; to reuse a binary already built, run `check:c1d` directly
 as above. CI runs it after its SPA and daemon builds. Every check uses a temporary
 working directory, synthetic identities and free loopback ports; none touches the station.

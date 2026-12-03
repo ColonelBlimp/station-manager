@@ -2,7 +2,15 @@
 // to start it; an identity refusal keeps its own explanation and no start advice.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isShellProbe, loadWhenUp, probeUrl, waitingPageUrl } from '../src/waiting.mjs';
+import { EventEmitter } from 'node:events';
+import {
+    isShellProbe,
+    isWaitingPage,
+    loadWhenUp,
+    probeUrl,
+    returnToWaitingOnFailure,
+    waitingPageUrl,
+} from '../src/waiting.mjs';
 
 const page = (u) => decodeURIComponent(u);
 const START = 'smctl start';
@@ -137,4 +145,36 @@ test('a probe answered after the window has gone starts no admission and loads n
     await loop;
     assert.equal(admissions, 0, 'an admission was started for a window that is gone');
     assert.deepEqual(loads, []);
+});
+
+// The main window's redirect rule, with no rule of its own given (codex-311): the session's
+// request filter refuses a redirect off the origin first, so no scenario can tell this
+// handler's refusal from the filter's. Here the handler is on its own.
+test('by default a window follows a redirect on the origin, and not one off it, which sends it to waiting', () => {
+    const origin = 'https://127.0.0.1:8443';
+    const loads = [];
+    const wc = new EventEmitter();
+    wc.getURL = () => `${origin}/`;
+    wc.session = { fetch: async () => ({ status: 503 }) };
+    const win = {
+        destroyed: false,
+        isDestroyed: () => win.destroyed,
+        loadURL: async (url) => void loads.push(url),
+        webContents: wc,
+    };
+    returnToWaitingOnFailure(win, `${origin}/`, origin);
+    const redirect = (url, isMainFrame = true) => {
+        let prevented = false;
+        wc.emit('will-redirect', { url, isMainFrame, preventDefault: () => (prevented = true) });
+        return prevented ? 'refused' : 'followed';
+    };
+    try {
+        assert.equal(redirect(`${origin}/logbook`), 'followed', 'another page of the origin');
+        assert.equal(redirect('https://example.org/x', false), 'followed', 'a frame, not judged');
+        assert.deepEqual(loads, []);
+        assert.equal(redirect('https://example.org/x'), 'refused');
+        assert.ok(isWaitingPage(loads[0]), 'the waiting page the shell made (codex-312)');
+    } finally {
+        win.destroyed = true; // ends the waiting loop at its next turn
+    }
 });

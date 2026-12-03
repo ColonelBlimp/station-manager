@@ -234,12 +234,19 @@ export async function loadWhenUp(win, url, origin, { afterFailure = false, admit
 }
 
 /** The application's failed or redirected main-frame loads return the window to waiting.
- *  A redirect away from the origin is stopped before it is followed, so no error page or
- *  other address is ever shown (the request filter would cancel it anyway). Retries after a
- *  failure pause first, so a listener that keeps failing loads gets the waiting pace. */
-export function returnToWaitingOnFailure(win, appUrl, origin, { admit } = {}) {
+ *  A redirect the window does not follow is stopped before it is followed, so no error page
+ *  or other address is ever shown. `follows` says which it follows: by default any address
+ *  on the origin (the request filter would cancel any other anyway); the Map follows only
+ *  the Map (mapwindow.mjs; codex-309). Retries after a failure pause first, so a listener
+ *  that keeps failing loads gets the waiting pace. */
+export function returnToWaitingOnFailure(
+    win,
+    appUrl,
+    origin,
+    { admit, follows = (url) => onOrigin(url, origin) } = {}
+) {
     win.webContents.on('will-redirect', (e) => {
-        if (!e.isMainFrame || onOrigin(e.url, origin)) return;
+        if (!e.isMainFrame || follows(e.url)) return;
         e.preventDefault();
         void loadWhenUp(win, appUrl, origin, { afterFailure: true, admit });
     });

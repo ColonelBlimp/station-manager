@@ -13,11 +13,13 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 
-const page = (tag) => `<!doctype html>
+// `path` is the page's own path, so a test can tell the Map (/map) from the root page and
+// from another page of the origin (/other) (W-0029 part 7, E).
+const page = (tag, path = '/') => `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>Station Manager — fixture</title></head>
 <body>
-<main data-sm-fixture data-tag="${tag}">
+<main data-sm-fixture data-tag="${tag}" data-path="${path}">
 <h1>Station Manager desktop shell</h1>
 <p>Fixture page: no daemon, no rig, no network.</p>
 </main>
@@ -54,6 +56,9 @@ export async function startHarness({ up = true, tls = null, tag = 'fixture', por
         versionReady: true,
         requireCredential: null,
         forbid: null,
+        // redirectMap: when set, the next GET /map is answered with a redirect there, once
+        // (W-0029 part 7, codex-309: the Map must not follow it to another page).
+        redirectMap: null,
         admission: {
             instance: `fixture-${tag}-1`,
             generation: 0,
@@ -207,6 +212,17 @@ export async function startHarness({ up = true, tls = null, tag = 'fixture', por
         if (req.method === 'GET' && (path === '/' || path === '/index.html')) {
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
             res.end(page(tag));
+            return;
+        }
+        if (req.method === 'GET' && path === '/map' && state.redirectMap !== null) {
+            res.writeHead(302, { location: state.redirectMap });
+            state.redirectMap = null;
+            res.end();
+            return;
+        }
+        if (req.method === 'GET' && (path === '/map' || path === '/other')) {
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+            res.end(page(tag, path));
             return;
         }
         if (req.method === 'GET' && path === '/v1/version') {

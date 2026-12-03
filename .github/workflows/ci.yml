@@ -170,6 +170,8 @@ jobs:
           xvfb-run -a npm run check:c1d-shell
           xvfb-run -a npm run check:c2b
           xvfb-run -a npm run check:c4a
+          # W-0029 part 7: the Map window, against a fixture.
+          xvfb-run -a npm run check:map-shell
 
       # W-0027 D1: the desktop app RPM. nfpm is pinned; rpm, cpio, binutils and
       # desktop-file-utils read the artifact back. The build downloads Electron (the runner
@@ -361,6 +363,9 @@ jobs:
           # W-0029 part 6: the Session panel's New and Continue, against that same
           # binary, in a temporary working directory with synthetic data. FT8 is off.
           xvfb-run -a npm run check:controls
+          # W-0029 part 7: the Map window, against that same binary, in a temporary
+          # working directory with synthetic data. FT8 is off.
+          xvfb-run -a npm run check:map
       # W-0027 C2c: the tools against that same binary, in a temporary
       # working directory with the rig, FT8 and evidence capture disabled. The client and
       # the Cabrillo reader only read; the tune probe is not executed here.

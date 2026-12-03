@@ -5633,3 +5633,21 @@ the Settings tab does; naming the one in use would need that fact added to the d
 answer, and is not built. The words in the criteria section above are the record of what was
 ruled then and are left as written. `desktop/src/closing.mjs`, its unit tests, the close
 scenario and `desktop/README.md` carry the new words.
+
+### A2's first piece — the Map window (2026-12-02; built under W-0029 part 7; not committed)
+
+The Map is the first window of A2's set. Its criteria (E1 to E9), mechanism, tests and proofs
+are recorded in [W-0029](W-0029-operating-sessions.md), part 7, second commit; this is the
+pointer from A2.
+
+- **Built:** the sidebar's Map link asks for `/map` in a new window; the main window's
+  new-window handler refuses it as a window and opens the shell's one Map window, or brings it
+  forward (`desktop/src/mapwindow.mjs`). The Map window is made in the launch's own session,
+  stays on `/map`, opens no windows, takes the launch's one admission in its waiting loop, and
+  goes with the app's close (the close flow's window is both windows, the Map first).
+- **Proved by:** `check:map-shell` (fixtures) and `check:map` (a real `smd`), both in hosted CI
+  and `task ci:local`, and the unit tests in `desktop/test/mapwindow.test.mjs`.
+- **Still to come in A2:** the Manual window, and the detached Rig Control and Session windows.
+  The removal inventory's rows for new-tab links and the cross-tab theme sync stay conditional:
+  the Map is now a window in the same session as the main window, and whether the `'storage'`
+  listener keeps its theme in step there has not been checked.

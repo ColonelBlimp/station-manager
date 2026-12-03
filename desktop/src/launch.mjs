@@ -10,7 +10,11 @@
 // The app lifetime (W-0027 C4a; src/admission.mjs) is made here, once per launch, and goes out
 // with the credential. The app is admitted with it before the application is loaded, and again
 // whenever smd's responses show a daemon process it has not been admitted to.
-import { session } from 'electron';
+//
+// The Map window (W-0029 part 7, E; src/mapwindow.mjs) belongs to the launch: it is made in the
+// launch's session, so everything above holds for it, its waiting loop takes the launch's one
+// admission, and the launch's close closes it with the main window.
+import { BrowserWindow, session } from 'electron';
 import { admission, newLifetime, watchDaemon } from './admission.mjs';
 import {
     PAGE_REASONS_EXPRESSION,
@@ -22,10 +26,11 @@ import { installCredential, onceCredential, watchRefusal } from './credential.mj
 import { connectWhenTrusted } from './daemon.mjs';
 import { recordingFs } from './discovery.mjs';
 import { hardenSession } from './hardening.mjs';
+import { bothWindows, mapWindows } from './mapwindow.mjs';
 import { installPin, oncePin } from './pin.mjs';
 import { blockedRequestLine, refusedRedirectLine, refusedWriteLine } from './trace.mjs';
 import { credentialRefused, isShellProbe } from './waiting.mjs';
-import { createMainWindow } from './window.mjs';
+import { createMainWindow, mainWindowOptions } from './window.mjs';
 
 /**
  * Launch one window. `partition` gives it its own session (its own verifier, pin and origin),
@@ -36,9 +41,11 @@ import { createMainWindow } from './window.mjs';
  * tests, the pin, the credential holder, the target origin, every file the discovery opened,
  * the verifier's decisions, the requests the filter blocked, the app lifetime and its admission.
  *
- * It also returns `closing`, the window's close (W-0027 A3; src/closing.mjs), made of this
- * launch's own session, admission, request filter and window. `askUnconfirmed` shows the box
- * for a close smd did not confirm and `quit` ends the app.
+ * It also returns `maps`, the launch's Map window (W-0029 part 7, E; src/mapwindow.mjs), which
+ * the main window's page asks for, and `closing`, the window's close (W-0027 A3;
+ * src/closing.mjs), made of this launch's own session, admission, request filter and its two
+ * windows. `askUnconfirmed` shows the box for a close smd did not confirm and `quit` ends the
+ * app.
  *
  * `askClose` shows the question that goes before a close (ADR 0102 ruling 6 asks before a run
  * is stopped or an entry lost). A LAUNCH GIVEN IT IS THE APP'S OWN WINDOW: its close, however
@@ -106,24 +113,29 @@ export function launchTrusted({
         confirm: credentialRefused,
         onRefused: () => onCredentialRefused?.(),
     });
+    const maps = mapWindows({
+        origin: () => target.origin,
+        // The main window's options, and so its protections and its default size: the Map's
+        // size and place are not remembered (W-0029 part 7, E8).
+        create: () => new BrowserWindow(mainWindowOptions({ offscreen, partition })),
+        openExternal,
+        admit: admitted.admitNow,
+    });
     const win = createMainWindow({
         origin: () => target.origin,
         offscreen,
         openExternal,
         partition,
+        onMapRequested: () => void maps.open(),
     });
     const closing = closeFlow({
         ses,
         origin: () => target.origin,
         admission: admitted,
-        window: {
-            hide: () => !win.isDestroyed() && win.hide(),
-            show: () => !win.isDestroyed() && win.show(),
-            // destroy(), not close(): the page's veto of an unload has no say in a close the
-            // operator has confirmed, and must not leave a window open whose lifetime is
-            // retired (A3, section H).
-            destroy: () => !win.isDestroyed() && win.destroy(),
-        },
+        // Both windows (W-0029 part 7, E7). destroy(), not close(): the page's veto of an
+        // unload has no say in a close the operator has confirmed, and must not leave a window
+        // open whose lifetime is retired (A3, section H).
+        window: bothWindows(win, maps),
         pageWrites,
         ask: (state) => askUnconfirmed(state),
         quit: () => quit(),
@@ -164,6 +176,7 @@ export function launchTrusted({
     });
     return {
         win,
+        maps,
         pin,
         cred,
         target,
