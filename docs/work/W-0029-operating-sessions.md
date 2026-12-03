@@ -8304,3 +8304,16 @@ reopened at the size it was closed at (at 1024 by 700 and 1280 by 1024); the Map
 at 1200x800 (at 1280 by 1024 and 1920 by 1080); the shared default changed to 1200x800, which
 fails the new A1 check ("1200x800; minimum 1024x640"): PROVED. Desktop lint, format and 205
 unit tests pass; `task ci:local` on this tree, 2026-12-03: exit 0 (A1, Map-shell 19, Map 14).
+
+### `check:c4a` in the local gate (2026-12-03; not committed)
+
+Noticed while building part 7's second commit: `scripts/ci-local.sh`, which says it mirrors
+hosted CI's steps in their order, did not run `check:c4a`, which hosted CI and `task
+desktop:check` do (the last `task ci:local`, on `3d2835dc`'s tree, printed no C4a line). The
+Operator, 2026-12-03: "add the check". The step now runs after C2b and before the Map window,
+as in hosted CI, under `xvfb-run -a` when there is no display, as its neighbours do.
+
+**Shown.** The new step's lines, with the script's own header, run against a stand-in `npm`
+that fails for `check:c4a`: the script stops there, exit 1, and nothing after it runs; with
+one that passes, it goes on.
+`task ci:local` with it, 2026-12-03: exit 0; C4a PASS (26 checks) between C2b and the Map window.

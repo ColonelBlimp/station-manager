@@ -128,6 +128,12 @@ if [ -n "${DISPLAY:-}" ]; then
 else
     ( cd desktop && xvfb-run -a npm run check:c2b )
 fi
+step "Desktop: C4a scenario (the app lifetime and its admission, synthetic install, TLS fixtures)"
+if [ -n "${DISPLAY:-}" ]; then
+    ( cd desktop && npm run check:c4a )
+else
+    ( cd desktop && xvfb-run -a npm run check:c4a )
+fi
 step "Desktop: the Map window (W-0029 part 7; TLS fixtures, synthetic install)"
 if [ -n "${DISPLAY:-}" ]; then
     ( cd desktop && npm run check:map-shell )
