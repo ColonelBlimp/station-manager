@@ -8270,3 +8270,37 @@ window's minimum); this check held it only on a screen that big.
 
 **Gates.** Desktop lint and format; `task ci:local` on the corrected tree, 2026-12-03: exit 0
 (Map-shell 19 checks on this machine's display, Map 14).
+
+### Part 7, second commit: the Map's resize and the windows' default size (codex-314 to codex-317; 2026-12-03; not committed)
+
+`5b760420` was pushed on the Operator's word ("commit and push"), and hosted CI passed on it
+(run 47093839539: Map-shell 19 checks, Map 14). That run's own log measured the runner's work
+area: 1280 by 1024, with the main window and both Maps at 1280x900. The section above called
+the 1280 width an inference; it is that run's measurement. The failed run (47056833027)
+recorded only the Map's 1280x900.
+
+The commit's clean-room review, and Codex (codex-314, codex-315), found two things. Both were
+checked and stand; the Operator directed both fixed ("build the two test fixes").
+
+**The resize could change nothing.** The scenario asked the Map for 900x700, below its
+1024 minimum width. On a screen that holds a new Map to 1024x700 that is no change, and the
+run failed waiting for one before it reached the reopen check: seen on `5b760420` under
+`xvfb-run` at 1024 by 700. Now the Map keeps its opening width and is asked for the minimum
+height (640) when it opened taller, or a taller one (740) when it opened at the minimum. The
+size the wait sees is the size it is closed at, and the reopen check asserts the reopened
+Map differs from it, as well as equalling the main window (codex-316).
+
+**Nothing held the default itself.** Both windows are made from `mainWindowOptions()`, so a
+change of it to 1200 by 800 passed every check. A1 now checks those options: 1400x900 with a
+minimum of 1024x640, read as it reads the icon. `desktop/README.md`'s list of what A1
+enforces says so.
+
+**Runs.** Map-shell, 19 checks, under `xvfb-run` at 1024 by 700 (the Map opened at 1024x699
+and was shrunk to 1024x640), 640 by 480 (opened at the minimum, 1024x640, and grown to
+1024x740), 1280 by 1024 and 1920 by 1080, and on this machine's display: each passed, and
+reached the reopen check. A1 passed under `xvfb-run` and on this display.
+**Reversion proofs** in a temporary copy, each failing its check and no other: the Map
+reopened at the size it was closed at (at 1024 by 700 and 1280 by 1024); the Map alone made
+at 1200x800 (at 1280 by 1024 and 1920 by 1080); the shared default changed to 1200x800, which
+fails the new A1 check ("1200x800; minimum 1024x640"): PROVED. Desktop lint, format and 205
+unit tests pass; `task ci:local` on this tree, 2026-12-03: exit 0 (A1, Map-shell 19, Map 14).

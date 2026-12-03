@@ -94,7 +94,7 @@ The automated A1 and C1 checks use the built-in fixture harness (`harness/server
   Map (below);
 - an external address goes to the default browser only when it is `https:`;
 - every Electron permission is denied by default (both handlers, and device access);
-- the main window's minimum size is 1024x640;
+- the main window is made at 1400x900, and its minimum size is 1024x640;
 - there is no application menu;
 - the window carries Station Manager's icon (`assets/icon.png`, the SPA's `logo.svg` rendered to
   256x256); launcher and native-Wayland icons come with the package (D1);

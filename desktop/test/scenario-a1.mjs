@@ -213,6 +213,20 @@ export async function runA1Scenario(ctx) {
             `minimum ${minW}x${minH}; after setSize(800,500): ${w}x${h}`
         );
 
+        // 6a. The size it is made at, read from its options (as the icon below): a screen
+        //     smaller than that holds a window to its own size, so the window cannot say.
+        //     The Map is made from the same options (check:map-shell holds it to this
+        //     window's size); this catches a change to both (codex-315).
+        const made = mainWindowOptions({ offscreen: true });
+        check(
+            'The main window is made at 1400x900, with a minimum of 1024x640',
+            made.width === 1400 &&
+                made.height === 900 &&
+                made.minWidth === 1024 &&
+                made.minHeight === 640,
+            `${made.width}x${made.height}; minimum ${made.minWidth}x${made.minHeight}`
+        );
+
         // 6b. The window carries Station Manager's icon (configuration; the title bar
         //     itself is a desktop check).
         const icon = mainWindowOptions({ offscreen: true }).icon;

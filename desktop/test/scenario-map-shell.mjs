@@ -356,13 +356,15 @@ async function runMapShell({ launched, externalOpened, permissionAsks, genuine, 
         // 7. (E6, E5, E8) Closed by itself.
         const admittedBefore = admissions();
         const mainLoadsBefore = served('/').length;
-        map.setSize(900, 700);
-        // The Map must take another size, or this screen cannot tell a new Map from this one.
-        await until(
-            () => map.getSize().join() !== freshSize.join(),
-            'the Map to take another size'
-        );
-        const closedSize = map.getSize();
+        // Another size this screen allows (codex-314): the minimum height if the Map opened
+        // taller, a taller one if it opened at the minimum. The size the wait sees is the one
+        // it is closed at; if none comes, this screen cannot tell a new Map from this one.
+        const [, minHeight] = map.getMinimumSize();
+        map.setSize(freshSize[0], freshSize[1] > minHeight ? minHeight : minHeight + 100);
+        const closedSize = await until(() => {
+            const now = map.getSize();
+            return now.join() !== freshSize.join() && now;
+        }, 'the Map to take another size');
         map.close();
         await until(() => maps.current() === null, 'the Map to close');
         await sleep(500);
@@ -388,7 +390,8 @@ async function runMapShell({ launched, externalOpened, permissionAsks, genuine, 
                 again.webContents.getURL() === mapAddress &&
                 admissions() === admittedBefore &&
                 freshSize.join() === mainSize.join() &&
-                size.join() === mainSize.join(),
+                size.join() === mainSize.join() &&
+                size.join() !== closedSize.join(),
             `size ${size.join('x')}; first ${freshSize.join('x')}; main ${mainSize.join('x')}; closed at ${closedSize.join('x')}; screen ${area.width}x${area.height}; admissions ${admissions()}`
         );
     } catch (e) {
