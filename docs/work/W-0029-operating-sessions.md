@@ -8360,3 +8360,54 @@ sections left it: Claude has not looked whether any of it has been seen since.
 file there carries `adcc553a` in its name. It can be built again from that commit; since
 no migration changed, going back would change the page, the desktop program and the three
 fields of the members read. No copy of the station's data is known to Claude.
+
+### Part 7 at the station: what the daemon's log shows since the install (2026-12-04; uncommitted when written)
+
+On the operator's word ("read the smd.log since the install"). Read from `smd.log`, which
+records each request with its time and answer; no request was made to the daemon, and
+nothing of any contact was read. Times are CAT, the log's own.
+
+**Before the install. The section above says Claude did not check whether the app was
+closed (ruling 9); the log answers it.** The previous build (`2.0.0-alpha.5-351-gadcc553a`)
+had started at 06:28:34, after stopping at 18:54:57 the evening before. From then until its
+stop for the install at 06:42:06 no request reached it, and no subscriber was connected
+when it stopped. So the app was not open for the install.
+
+**The new daemon's start.** `2.0.0-alpha.5-360-g0eabd17e` started at 06:42:15: the
+migrations made no change, the schema was verified, and both listeners were up at
+06:42:17. The rig did not answer (quiet at 06:42:22, given up at 06:42:27, with no later
+line of it connecting), as at the 06:28 start before the install. SM Cloud's reconcile has
+failed each hour since (06:44, 07:44, 08:44) with "no route to host": its server could not
+be reached. That is not of this install: the previous build logged the same each hour on
+2026-12-03, and the log has such failures on most days since 2026-11-21.
+
+**The app, opened once, for 39 seconds.**
+- 09:32:11: admitted (`POST /v1/app/lifetime`, 200). The main window's page read the
+  session's state, its contacts, Continue's list, the archives, the configuration and the
+  logbook's count; every answer 200.
+- 09:32:13: a second page, which loaded the Map's code (`MapView`): the Map window. It read
+  the session's state twice and its contacts once, every answer 200, and opened an event
+  subscription of its own. It read nothing that only the main window shows (not the
+  archives, Continue's list or the logbook's count), and there was no second admission:
+  the two windows shared the one.
+- 09:32:42: the Map's event subscription ended, 29 seconds after it began, while the main
+  window's went on: the Map was closed on its own.
+- 09:32:50: the app's close. FT8's state read; the close's own disarm
+  (`POST /v1/ft8/tx/arm` with `armed: false`, 202: `stopFt8`, `desktop/src/closing.mjs`);
+  the session read; `POST /v1/operating-session/exit`, 200; then the main window's
+  subscriptions ended. A confirmed exit.
+- No contact was submitted, no session control was sent, and nothing has reached the
+  daemon since 09:32:50.
+
+**What the log cannot say.** Both pages are logged as `GET /`: the page handler rewrites a
+page's address to `/` (`internal/api/spa.go`) before the request log reads it, after the
+handler (`internal/api/middleware.go`). So the Map's `/map` is told only by the code it
+loaded and what it read. Whether the Map drew anything, and what it said, is not in the
+log, and nobody has said what they saw.
+
+**Not yet seen at the station, after this.** Seen in the requests: the Map window opening
+beside the main window, reading the session's contacts on the shared admission, and
+closing on its own with the main window left open. Not seen: what the Map draws; asking
+for the Map again bringing the one window forward; closing the app with the Map open; the
+Map following a session started anew or continued. Part 6's list stands as the section
+above says.
