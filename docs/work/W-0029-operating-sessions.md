@@ -8317,3 +8317,46 @@ as in hosted CI, under `xvfb-run -a` when there is no display, as its neighbours
 that fails for `check:c4a`: the script stops there, exit 1, and nothing after it runs; with
 one that passes, it goes on.
 `task ci:local` with it, 2026-12-03: exit 0; C4a PASS (26 checks) between C2b and the Map window.
+
+### Part 7 at the station (2026-12-04; the operator's deploy; uncommitted when written)
+
+With part 7's two commits and the three after them pushed, and the hosted run on `0eabd17e`
+passed, Claude named what was open: the install, with the app closed first and then
+`task deploy:local:dev`, on the operator's word. The operator reported: **"deployed"**.
+
+**What was there before, and what is there now.** Checked locally and read-only, with no
+request to the station's daemon.
+- Before: `2.0.0~alpha.5.351.gadcc553a`, the pair part 6 recorded (2026-11-28). Claude did
+  not read it again before this install, and dnf's history has no entry for these packages.
+- Now: both at `2.0.0~alpha.5.360.g0eabd17e`, installed in one transaction at 06:42:14
+  CAT; `rpm -V` of both packages exits 0, no file differing; `smd` active since 06:42:15
+  CAT, running, with no restart by the service manager.
+- Whether the app was closed for the install (ruling 9) is not something Claude checked:
+  it was a step Claude named, and the operator did not say.
+- What the nine commits between them bring. Part 7: the Map follows the session
+  (`859f1272`) and opens in a window of its own (`2b51dc77`). With them, `64b0ce54`: a
+  failed read of the session's state is said whichever read ends last. The other six
+  change nothing that is installed: the two records of the last install (`14c475c1`,
+  `9d9feb69`), the lint tool's version (`d859b70b`), and the tests, records and local gate
+  of `5b760420`, `3d2835dc` and `0eabd17e`. The daemon's one change: a member of
+  `GET /v1/operating-session/members` carries `gridsquare`, `lat` and `lon` (`859f1272`).
+  No migration file.
+
+**The hosted CI at the time of the install.** The run on `0eabd17e` (47124580845) had
+completed with success on 2026-12-03, before the install, read from its own output.
+
+**What the operator saw.** Nothing has been reported yet beyond "deployed".
+
+**Not yet seen at the station:** the sidebar's Map link opening the Map window; the Map
+drawing the session's contacts, and following the session when a new one is started or
+an earlier one continued; asking for the Map again bringing the one window forward;
+closing the Map leaving the main window as it was; closing the app closing both. Part 6's
+list (New session, Continue…, the recovery question, the refused paths) is as part 6's
+sections left it: Claude has not looked whether any of it has been seen since.
+
+**The way back, as it stands.** The earlier pair is not kept: the deploy overwrote
+`build/private/station-manager-dev.x86_64.rpm` and
+`build/release/station-manager-desktop.x86_64.rpm` (06:42:06 and 06:41:44 CAT), and no
+file there carries `adcc553a` in its name. It can be built again from that commit; since
+no migration changed, going back would change the page, the desktop program and the three
+fields of the members read. No copy of the station's data is known to Claude.
