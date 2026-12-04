@@ -20,7 +20,7 @@ Reserved for a defect that stops all other work (TX safety, data loss). None ope
 
 ## P1 — verified correctness, in order
 
-1. **W-0028 · SELECTED 2026-11-12 — [FT8/FT4 logging independent of enrichment](work/W-0028-ft8-logging-independent-of-enrichment.md).** Defect: a slow lookup can use up the completion job's deadline, so the contact is not stored. Fix: log at completion without waiting for a lookup.
+None open.
 
 Conditional: alpha.2 Finding #7 (false TX alarm at bridge open, W-0011) becomes P1 once passively reproduced.
 W-0007's four findings (equal-version SM Cloud conflict, partial station baseline, concurrent QSO delete,

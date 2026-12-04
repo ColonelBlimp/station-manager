@@ -1,21 +1,23 @@
 # W-0028 — FT8/FT4 logging independent of enrichment
 
-**Status:** Selected 2026-11-12 as a P1 defect (operator: "The FT8/4 logging is, in my mind a
-defect, and needs to be fix as a P1"); ranked in [`docs/backlog.md`](../backlog.md). Built in two
-parts (claude-184). **Part 1, the write's own context, is committed:** a lookup that uses up the
-job's time limit no longer costs the contact (9b3c4de7). **Part 2, the non-waiting handoff, is
-built and its code review is complete (codex-098):** a lookup starts when a contact learns its partner, and that contact's completion uses
-the result only if it has already answered. The first version keyed the handoff by callsign;
-codex-095 found that a later contact with the same station reused the old result, so it is now
-keyed by a per-contact identity (claude-188, codex-096). Acceptance item 5, the operator's
-station test run, was done and accepted on 2026-11-13. Criteria 1 to 4 rest on the reviewed
-tests (codex-098). Closing the dossier is the operator's decision.
+**Status:** Closed 2026-12-04 (operator: "close W-0028"). Part 1, the write's own context,
+`9b3c4de7`; part 2, the non-waiting handoff keyed by a per-contact identity, `79c4a285`, its
+code review complete (codex-098); hosted CI green on `de595163`, which contains both (run
+43235339292). Criteria 1 to 4 rest on the reviewed tests; item 5, the operator's station test
+run, was accepted on 2026-11-13.
+**Selected:** 2026-11-12 as a P1 defect (operator: "The FT8/4 logging is, in my mind a defect,
+and needs to be fix as a P1"). Built in two parts (claude-184). Part 1: a lookup that uses up
+the job's time limit no longer costs the contact. Part 2: a lookup starts when a contact learns
+its partner, and that contact's completion uses the result only if it has already answered.
+The first version keyed the handoff by callsign; codex-095 found that a later contact with the
+same station reused the old result, so it is keyed by a per-contact identity (claude-188,
+codex-096).
 **Outcome:** a completed FT8/FT4 exchange is always stored at once, whatever the lookup
 services do. Enrichment that arrives during the exchange is used; enrichment that has not
 arrived is left for a later edit.
 
 `W-0028` is an immutable identity. Its status may change, while priority and ranked position live
-only in [`docs/backlog.md`](../backlog.md).
+only in [`docs/backlog.md`](../../backlog.md).
 
 ## The defect (2026-11-12; reproduced by part 1's test)
 
@@ -183,7 +185,7 @@ applied to FT4 exactly as to FT8, and both parts of the fix cover it.
 
 ## Related
 
-- [ADR 0100](../decisions/0100-daemon-owned-operating-sessions-with-explicit-membership.md)
+- [ADR 0100](../../decisions/0100-daemon-owned-operating-sessions-with-explicit-membership.md)
   §4 step 3: the archive-switch FT8 completion drain. Once this is fixed, the drain waits only for
   the write.
-- The inbox note of 2026-11-12 in [`dogfood-inbox.md`](../dogfood-inbox.md), selected here.
+- The inbox note of 2026-11-12 in [`dogfood-inbox.md`](../../dogfood-inbox.md), selected here.
