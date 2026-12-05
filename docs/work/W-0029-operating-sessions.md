@@ -8411,3 +8411,223 @@ closing on its own with the main window left open. Not seen: what the Map draws;
 for the Map again bringing the one window forward; closing the app with the Map open; the
 Map following a session started anew or continued. Part 6's list stands as the section
 above says.
+
+### Part 8: acceptance criteria, session email and export name the session (2026-12-04; a draft for review; nothing built)
+
+The operator, 2026-12-04: "draft part 8's acceptance criteria".
+
+**What is there now** (read in the tree, 2026-12-04).
+1. **Two routes take a list of contacts and nothing about a session:** `POST /v1/session/email`
+   and `POST /v1/session/export` (`internal/api/server.go:421-422`). Each rebuilds the ADIF
+   from the stored rows, writes a backup under `exports/sent-adif/`, and reports what it
+   delivered against what was asked (ADR 0095). The email also stamps
+   `sm_fwrd_by_email_*` and announces each stamp as `qso.updated`. Both are
+   archive-guarded.
+2. **The Export dialog is the only caller of the export route** (`lib/operate/ExportDialog.svelte`).
+   It sends the UUIDs of the Session's rows, which since part 6 are the daemon's members, and
+   holds Download and Send while those rows may be out of date (`session.hold`).
+3. **The email route has a second caller: the Logbook.** Its toolbar sends the selected rows
+   (`lib/logbook/LogbookEmailControls.svelte`): any contacts of the logbook, chosen by hand,
+   none of which need be in a session.
+4. **"Already emailed" is already the contact's own record** (part 6, ruling 6): the members
+   read gives `emailed` from `sm_fwrd_by_email_status`. ADR 0100 §7's second line is met.
+5. **The page knows the open session's id** (`session.sessionId`, from the members read's
+   `session_id`).
+6. **What ADR 0100 §7 still asks:** "the request names the session `id` and the selected
+   member UUIDs, and the daemon refuses non-members. The UUIDs are still listed so that a
+   not-yet-emailed delta can be selected"; ADR 0095 is unchanged. Wire names use
+   `operating_session` (§1).
+
+**What it is for.** Today the daemon emails or exports whatever contacts it is given. The
+page offers only the Session's rows and holds them when they may be stale, so the wrong
+contacts reach a QSL manager only if the page is wrong. Part 8 makes the daemon the last
+check: an email or download of the Session carries only contacts of the session it names,
+or nothing happens at all.
+
+**Nearest confusable outcomes.**
+1. **A filter, not a refusal:** the daemon drops the non-members and sends the rest. The
+   QSL manager receives a file the operator did not choose, and the report reads like an
+   ordinary partial result.
+2. **A check the page can leave out:** an optional session id on the shared routes. A
+   request without one is not checked, and the daemon cannot tell a Logbook send from a
+   Session send that lost its id.
+3. **A refusal that breaks the Logbook's email of selected contacts.**
+4. **A refusal after a side effect:** a backup written, or a mail sent, before the check.
+
+**Proposals** (Claude's).
+- **P1. Two routes of the session's own,** `POST /v1/operating-session/email` and
+  `POST /v1/operating-session/export`. Each requires `operating_session_id` and always
+  checks; the Export dialog moves to them. `POST /v1/session/email` stays the Logbook's
+  route, unchanged. `POST /v1/session/export` is retired: its one caller moves, the page is
+  always served by the same daemon, and the daemon serves only the desktop app (the
+  operating-client check), so nothing else calls it. The three routes share one path from
+  the fetch to the report, factored and not copied. (Question 1.)
+- **P2. The named session must be the open one.** Email or export of a closed session is
+  ADR 0100 O3, deferred, and the dialog never offers one. (Question 2.)
+- **P3. All or nothing.** One non-member, or a session that is not open, refuses the whole
+  request.
+
+**Criteria.**
+
+*A. The Session's email and export.*
+1. Download and Send in the Export dialog name the open session and the selected UUIDs.
+   Send's selection may still be the part of the session not yet emailed.
+2. The daemon serves the request only when the named session is the one open in this
+   archive and every named UUID is a member of it. A member deleted since the page read it
+   is not a refusal: it is reported as omitted, as today (ADR 0095).
+3. Otherwise it refuses the whole request **before any side effect**: no mail, no backup, no
+   stamp, no event, no file. The two refusals are told apart: the session is not the open
+   one (409 `operating_session_changed`); a UUID is not a member of it (409
+   `not_session_member`). A missing id is 400 `missing_required_field`; one that is not a
+   UUIDv7, 400 `invalid_field_value`. The archive guard is still checked first (409
+   `archive_mismatch`). Each refusal is proved by a test that a backup, a mail, a stamp and
+   an event did not happen.
+4. A request that is served behaves exactly as today: the rebuild from stored rows, the
+   backup, the email's stamps and their `qso.updated` events, ADR 0095's counts and lists,
+   the deadlines, the cap of 10,000, the filename rules and the mailer's errors. Today's
+   tests of the two routes run against the new ones.
+5. The check and the send are not one transaction, and need not be: no member is ever
+   removed from a session today (ADR 0100 O2 and O10, deferred). So a request that passed
+   the check carries only members of that session, even when the session closes before
+   the mail leaves (an archive switch, the app's exit).
+6. A refusal is logged with its code and counts only: no call, no UUID's contact, no
+   recipient (`smd.log` is 0644).
+
+*B. What the operator sees.*
+1. On either refusal the dialog says that nothing was sent, or nothing downloaded, and the
+   Session is read again. The dialog stays open with the rows as read, so the operator
+   chooses again. Proposed words (question 3): "The session changed before this could be
+   sent. Nothing was sent." and "The session changed before this could be downloaded.
+   Nothing was downloaded." The same words for both refusals: either way the remedy is to
+   read the Session again, and a non-member with the session unchanged would be the page's
+   own fault.
+2. A refusal is not a failure, so no "export failed" notification is recorded (question 4).
+3. Every other outcome keeps today's words.
+
+*C. The Logbook's email of selected contacts.*
+1. Unchanged: any contacts of the logbook, in a session or not, by `POST /v1/session/email`,
+   with the same report and stamps. A test pins it with a contact that is in no session and
+   one of an earlier session.
+
+*D. The routes.*
+1. `POST /v1/session/export` answers 404 `not_found`. The HTTP reference lists the two new
+   routes, archive-guarded, with their refusals, and says the Logbook's route checks no
+   session.
+2. The Map window offers neither: its page has no Export dialog (ruling 4).
+
+**Not in part 8.** Email or export of an earlier session (O3). Deleting a session, or
+adding and removing members (O2, O10). Renaming the Logbook's route. The FT8 repeat hold
+(part 9).
+
+**Questions for the operator** (none ruled).
+1. **The routes.** P1, two new session routes with the Logbook keeping its own, or the
+   session id added to the existing routes, required on export and optional on email so
+   the Logbook keeps working? Claude recommends P1: with an optional id the check is the
+   page's to make or omit (the second confusable outcome).
+2. **Which session may be named.** P2, the open one only, or any session of this archive
+   whose members the UUIDs are? The second lets a page that has fallen behind send what it
+   showed after that session closed; the first refuses and reads again. Claude recommends
+   P2: it matches §7's rule that no view falls back to an older session's rows, and O3
+   widens it when it is selected.
+3. **The words** in B1.
+4. **A refusal in Station Events?** Claude recommends not: nothing was attempted.
+
+### Part 8: the questions ruled (2026-12-05)
+
+The operator, 2026-12-05, on the four questions above: "All agreed, On 4, station event is
+going away and will be replaced by something else."
+
+1. **The routes: P1.** `POST /v1/operating-session/email` and
+   `POST /v1/operating-session/export`, each requiring `operating_session_id` and always
+   checking; the Export dialog moves to them. The Logbook keeps `POST /v1/session/email`,
+   unchanged. `POST /v1/session/export` is retired.
+2. **Which session may be named: P2,** the open one only.
+3. **The words** are those proposed in B1: "The session changed before this could be sent.
+   Nothing was sent." and "The session changed before this could be downloaded. Nothing
+   was downloaded."
+4. **A refusal is not recorded in Station Events.** The operator adds that Station Events
+   (W-0020) is going away and will be replaced by something else. That is not part 8's to
+   act on, and the existing record of a failed export (`recordExportFailed`) is unchanged
+   by it here.
+
+Codex had not yet reviewed the criteria when they were ruled (claude-688).
+
+### Part 8: what Codex's review changed (codex-319; 2026-12-05; nothing built)
+
+Each claim was checked in the tree before it was taken. The rulings stand; these settle how
+the criteria are met and proved, except item 1, which is the operator's.
+
+1. **A page left open across an install keeps its old code** (codex-319). The shell asks for
+   a new admission when the daemon restarts, but does not reload the page
+   (`desktop/src/admission.mjs`, `sawMarker`); the page reloads only when the archive or
+   the default has changed (`lib/config/archives.svelte.ts:563-597`). Such a page's
+   Download would meet the retired route (404), and its Send would go to
+   `POST /v1/session/email`, which checks no session. Anything built now cannot reach a page
+   already open: it runs the code it was loaded with. **Question 5 for the operator** below.
+2. **The check reads the stored membership, deleted contacts included.** The members read
+   leaves out deleted contacts, but a deleted contact keeps its membership row
+   (`0020_operating_session.up.sql:49-55`). The open session's id and the selected UUIDs'
+   memberships are read in one snapshot, then released, before `fetchSessionQsos`; the
+   backup, the send and the stamps all come after it (`handler_session_email.go`). On both
+   new routes:
+   - a live member and a deleted member: one delivered, one reported omitted (A2);
+   - every selected member deleted: 400 `no_qsos`, as today;
+   - a live member with an unknown UUID, a contact in no session, or a contact of another
+     session: 409 `not_session_member`, nothing delivered (A3).
+   The ADR 0095 tests that use a UUID that never existed to stand for a missing row
+   (`internal/api/session_counts_test.go`) prove omission on the new routes with a real
+   deleted member instead; the unknown-UUID tests stay for the Logbook's route.
+3. **A close on each side of the check** (A5). A close before it refuses the request; a
+   close after it delivers the original selection. The same id reopened (New, then Continue
+   of the named session) is accepted: its members are still its members. Refusing a click
+   from the earlier sitting would need the generation, which §7 does not name.
+4. **A database error reading the membership stops delivery,** as a 500 (`fetch_failed`,
+   with the existing fetch's code): no new 503, since the email client reads every 503 as
+   SMTP not configured (`lib/api/session-email.ts:142`).
+5. **A6 corrected:** `smd.log` is 0600, not 0644. The logger creates it owner-only and
+   tightens an existing looser file (`internal/logging/internal.go:35-44`). The rule stands:
+   a refusal is logged with its code and counts only.
+6. **B is proved in the dialog.** For each refusal code: the ruled words, the dialog stays
+   open, the Session is read again, and both actions are held until that read has succeeded
+   and the operator clicks again. A refusal posts no `recordExportFailed`, while an ordinary
+   export failure still does; a timeout keeps its outcome-unknown words.
+7. **Claude's addition, not yet reviewed:** while the recovery question is waiting, the
+   session left open by an earlier start is not "the open session" for this purpose, and a
+   request naming it is refused as `operating_session_changed`. The panel shows no session
+   then, so the dialog cannot be reached; only a page that has fallen behind could ask.
+
+**Question 5 for the operator** (not ruled). **An install with the app left open.** Ruling 9
+already makes closing the app before an install a step of the deploy (part 6); the log of
+2026-12-04 shows it was closed. Claude recommends the same here: part 8's guarantee holds
+from the first start after the install, with the app closed for it, and the record of the
+install says whether it was (from the daemon's log, as on 2026-12-04). The other choice is
+to make a page of an older build reload before it can send; that can only start working at
+the install after the one that brings it.
+
+**Question 5 ruled** (the operator, 2026-12-05: "Agreed on 5, ruling 9"). An install with
+the app left open is met by ruling 9: the app is closed before the install. Part 8's
+guarantee holds from the first start after it, and the install's record says, from the
+daemon's log, whether the app was closed. Item 7 above (a request during the recovery
+question) still awaits Codex's review.
+
+**Item 7 reviewed** (codex-320, 2026-12-05; Codex agrees; not an operator ruling). The test
+is what the daemon would tell the app it has admitted now, not what it tells the app that
+asks. The state read answers each app for itself (`internal/api/operating_session.go`,
+`sessionResponse`): the app that held a session still reads it as open after a later start
+has been admitted and shown the recovery question, while the database still holds that
+session open with its members, so `closed_at IS NULL` alone would let the send through. A
+request is served only when the named session is open, is held by the app admitted now (a
+sitting's holder is set when it starts: `addInterval`, `operating_session.go:303`), and no
+archive switch is closing. A session that a live contact opened with no app running is
+held by nobody, and is refused until its question is answered. The admission state, the open
+session and the stored memberships are read together, and released before any file or mail
+work. The cases that prove it (codex-320):
+- App A holds a session with a live member; app B is admitted and its recovery question is
+  left unanswered. That member is sent on each new route, once as B and once as A: both are
+  refused as `operating_session_changed` before any side effect.
+- After B answers Continue, a fresh request from B for the same selection is served. After
+  New, the old id is refused.
+- An ordinary daemon restart with A still running: A keeps its session, no question is
+  asked, and A's request is served.
+- Every selected member deleted: the recovery refusal comes first; after Continue the same
+  selection meets 400 `no_qsos`.
