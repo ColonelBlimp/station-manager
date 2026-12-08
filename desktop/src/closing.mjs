@@ -109,6 +109,13 @@ export async function stopFt8(ses, origin, { timeoutMs = CLOSE_TIMEOUT_MS } = {}
     return 'failed';
 }
 
+/** smd's refusal of a session the start owed a close and could not make
+ *  (internal/api/operating_session.go, operatingSessionCloseOwed). */
+const CLOSE_OWED = 'operating_session_close_owed';
+
+/** Whether smd read the session's state: its answer, or that one refusal. */
+const stateWasRead = (r) => r?.status === 200 || (r?.status === 503 && r.body?.code === CLOSE_OWED);
+
 /**
  * Report this lifetime's exit and wait for smd's acknowledgement. Resolves with
  * { state, sent }: state is 'acknowledged', 'terminal' (not current and still holding the
@@ -118,12 +125,17 @@ export async function stopFt8(ses, origin, { timeoutMs = CLOSE_TIMEOUT_MS } = {}
  * A stale answer is the exit's one exception (ADR 0100 §5; agreed for A3): the exit, and only
  * the exit, is sent again at the generation smd returned, without reading or admitting again.
  * Each repeat follows a definite answer, so there is no timer on the loop, as in admission.
+ *
+ * The archive and generation come from smd's read of the state, or from its refusal of a
+ * session the start owed a close and could not make: that session is withheld, but the record
+ * was read, and the exit is smd's to decide, as at any close (codex-323). Any other answer,
+ * a read that failed, sends no exit.
  */
 export async function reportExit(ses, origin, { timeoutMs = CLOSE_TIMEOUT_MS } = {}) {
     const read = await ask(ses, closeUrl(origin, '/v1/operating-session'), { timeoutMs });
     const archive = read?.body?.archive_id;
     let generation = read?.body?.generation;
-    if (read?.status !== 200 || typeof archive !== 'string' || archive === '') {
+    if (!stateWasRead(read) || typeof archive !== 'string' || archive === '') {
         return { state: 'unconfirmed', sent: false };
     }
     if (!Number.isSafeInteger(generation)) return { state: 'unconfirmed', sent: false };

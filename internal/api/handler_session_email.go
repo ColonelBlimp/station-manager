@@ -69,7 +69,9 @@ type SessionEmailResponse struct {
 // handleSessionEmail packages the SPA-supplied ADIF as an email
 // attachment and dispatches via the daemon's mailer.
 //
-// POST /v1/session/email
+// POST /v1/session/email: the Logbook's email of selected contacts. It checks
+// no session; the Session's own email is POST /v1/operating-session/email
+// (operating_session_delivery.go), which shares everything below.
 //
 // Status codes:
 //
@@ -89,20 +91,40 @@ type SessionEmailResponse struct {
 // the send itself.
 const sessionEmailResponseMargin = 30 * time.Second
 
+// sessionEmailBudget is the email's response budget: the mailer's own and the
+// margin around it.
+func (s *Server) sessionEmailBudget() time.Duration {
+	margin := sessionEmailResponseMargin
+	if s.sessionEmailMargin != 0 {
+		margin = s.sessionEmailMargin
+	}
+	return s.mailer.Timeout() + margin
+}
+
 func (s *Server) handleSessionEmail(w http.ResponseWriter, r *http.Request) {
 	const op errors.Op = "api.handleSessionEmail"
+	var req SessionEmailRequest
+	if s.readSessionEmail(w, r, op, &req) {
+		s.emailSessionQsos(w, r, op, req, nil)
+	}
+}
 
+// readSessionEmail refuses a request the mailer cannot serve, then reads the
+// body into dst.
+func (s *Server) readSessionEmail(w http.ResponseWriter, r *http.Request, op errors.Op, dst any) bool {
 	if !s.mailer.Enabled() {
 		s.writeError(w, http.StatusServiceUnavailable, "mailer_disabled",
 			"SMTP is not enabled (smtp.enabled is false)", op)
-		return
+		return false
 	}
+	return s.readJSONBody(w, r, op, dst)
+}
 
-	var req SessionEmailRequest
-	if !s.readJSONBody(w, r, op, &req) {
-		return
-	}
-
+// emailSessionQsos is the email from the request's validation to its report.
+// check is the Session's (checkSessionSelection), nil on the Logbook's route:
+// it runs once the request is valid and before anything is fetched, and
+// answers a refusal itself.
+func (s *Server) emailSessionQsos(w http.ResponseWriter, r *http.Request, op errors.Op, req SessionEmailRequest, check func(uuids []string) bool) {
 	req.To = strings.TrimSpace(req.To)
 	req.Subject = strings.TrimSpace(req.Subject)
 	req.Filename = strings.TrimSpace(req.Filename)
@@ -154,9 +176,18 @@ func (s *Server) handleSessionEmail(w http.ResponseWriter, r *http.Request) {
 	// sessionEmailResponseMargin for the fetch/compose/archive/stamp around
 	// the send. Best-effort: a recorder or a transport without deadlines
 	// just keeps today's shape.
-	rc := http.NewResponseController(w)
-	writeDeadline := time.Now().Add(s.mailer.Timeout() + sessionEmailResponseMargin)
-	_ = rc.SetWriteDeadline(writeDeadline)
+	//
+	// The Session's check comes first. It can wait for the admission's order
+	// (an exit draining its completions, an admission under way), and no
+	// deadline runs through that wait: it arms this same budget when the wait
+	// ends, for its own answer (checkSessionSelection). The wait is not the
+	// send's: the deadline, and the stamp's budget within it, run from here
+	// (codex-321, codex-322).
+	if check != nil && !check(reqUUIDs) {
+		return
+	}
+	writeDeadline := time.Now().Add(s.sessionEmailBudget())
+	_ = http.NewResponseController(w).SetWriteDeadline(writeDeadline)
 
 	// Rebuild the ADIF from the live DB rows. The daemon is the source
 	// of truth: it emails exactly the rows it will stamp, current as of

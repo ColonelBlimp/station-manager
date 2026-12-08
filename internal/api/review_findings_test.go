@@ -113,14 +113,15 @@ func TestSafeArchiveFilename(t *testing.T) {
 // --- L1: session-email uses the shared body helper (413 on oversize) --------
 
 func TestSessionEmail_OversizeBody_Returns413(t *testing.T) {
-	srv := testServerWithMailer(t, types.SmtpConfig{
-		Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5,
-	})
-	big := bytes.Repeat([]byte("a"), int(srv.kit.MaxBody())+1024)
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", bytes.NewReader(big))
-	w := httptest.NewRecorder()
+	eachEmailRoute(t, testSessionEmailOversizeBodyReturns413)
+}
 
-	srv.handleSessionEmail(w, req)
+func testSessionEmailOversizeBodyReturns413(t *testing.T, route deliveryRoute) {
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
+		Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5,
+	}), route)
+	big := bytes.Repeat([]byte("a"), int(f.srv.kit.MaxBody())+1024)
+	w := f.post(string(big))
 
 	if w.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("oversize body: status = %d, want 413; body=%s", w.Code, w.Body.String())

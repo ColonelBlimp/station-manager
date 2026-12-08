@@ -2,6 +2,7 @@
 // file. Nothing listens and nothing is sent: `ses.fetch` is the model, and the window, the
 // box and the quit are recorders. Requests are held and released by the test, never slept on.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { test } from 'node:test';
 import { ADMISSION_PATH, admission } from '../src/admission.mjs';
 import {
@@ -19,6 +20,16 @@ const DISARM = '/v1/ft8/tx/arm';
 const SESSION = '/v1/operating-session';
 const EXIT = '/v1/operating-session/exit';
 const json = (status, body) => ({ status, json: async () => body });
+/** smd's refusal of a session the start owed a close and could not make it (codex-323). */
+const CLOSE_OWED = 'operating_session_close_owed';
+const closeOwed = (archive_id, generation) =>
+    json(503, {
+        code: CLOSE_OWED,
+        message: 'the open session is owed a close that has not yet been made',
+        op: 'api.handleOperatingSessionRead',
+        archive_id,
+        generation,
+    });
 const settled = () => new Promise((r) => setImmediate(r));
 
 /** smd, as a close meets it. `on[path]` is a queue of one-shot behaviours for the next
@@ -183,9 +194,46 @@ test('the exit: not current and still holding the session is terminal, and not r
     assert.equal(d.calls.length, 2);
 });
 
+// codex-323: smd withholds a session the start owed a close and could not make it, and names
+// the archive and generation it read. The exit is smd's to decide, as at any close: acknowledged
+// for a lifetime that holds nothing, refused for good for the one that holds that session.
+test('the exit: a session owed a close is withheld, and the exit is reported at what smd read', async () => {
+    const d = daemon({ generation: 9, archive: 'ARCH-Q' });
+    d.on[SESSION].push(() => closeOwed('ARCH-Q', 9));
+    assert.deepEqual(await reportExit(d.ses, ORIGIN), { state: 'acknowledged', sent: true });
+    assert.deepEqual(d.sent(), [`GET ${SESSION}`, `POST ${EXIT}`]);
+    assert.deepEqual(d.calls[1].body, { generation: 9 });
+    assert.equal(d.calls[1].archive, 'ARCH-Q');
+});
+
+test('the exit: …and the lifetime that holds that session meets the terminal refusal', async () => {
+    const d = daemon();
+    d.notCurrent = true;
+    d.on[SESSION].push(() => closeOwed(d.archive, d.generation));
+    assert.deepEqual(await reportExit(d.ses, ORIGIN), { state: 'terminal', sent: true });
+    assert.deepEqual(d.sent(), [`GET ${SESSION}`, `POST ${EXIT}`]);
+});
+
+test('the refusal the exit reads past is smd’s own code', () => {
+    // internal/api/operating_session.go names it. A code renamed there and not here would stop
+    // every exit while a close is owed.
+    const src = fs.readFileSync(
+        new URL('../../internal/api/operating_session.go', import.meta.url),
+        'utf8'
+    );
+    const m = src.match(/^const operatingSessionCloseOwed = "([a-z_]+)"$/m);
+    assert.ok(m, 'smd’s code was not found');
+    assert.equal(m[1], CLOSE_OWED);
+});
+
 test('the exit: a state that cannot be read sends no exit', async () => {
     for (const answer of [
         () => json(503, { code: 'operating_session_unavailable' }),
+        // Only the owed refusal names a state that was read, and only whole.
+        () => json(503, { code: 'operating_session_unavailable', archive_id: 'A', generation: 3 }),
+        () => json(503, { code: CLOSE_OWED, generation: 3 }), // no archive
+        () => json(503, { code: CLOSE_OWED, archive_id: 'A', generation: '3' }),
+        () => json(409, { code: CLOSE_OWED, archive_id: 'A', generation: 3 }),
         () => json(200, { generation: 3 }), // no archive
         () => json(200, { archive_id: 'A', generation: '3' }), // not a number
         () => json(200, null),

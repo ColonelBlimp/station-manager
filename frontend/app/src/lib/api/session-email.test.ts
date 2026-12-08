@@ -6,7 +6,7 @@
 // thing over a mocked fetch.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { sendSessionEmail } from './session-email';
+import { sendOperatingSessionEmail, sendSessionEmail } from './session-email';
 import { EMAIL_TIMEOUT_MS } from './_helpers';
 
 afterEach(() => {
@@ -101,5 +101,81 @@ describe('sendSessionEmail — sent/omitted/emailed lists', () => {
         const out = await sendSessionEmail(REQ);
         expect(out.kind).toBe('sent');
         expect(out.kind === 'sent' && out.lists).toBeNull();
+    });
+});
+
+// W-0029 part 8: the Session's email is its own route and names the session;
+// the Logbook's email of selected contacts keeps its route and names none.
+describe('the two email routes', () => {
+    const S = '01a1f83c-da20-7000-8000-0000000000a1';
+    const answer = (status: number, body: unknown) => {
+        const f = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) =>
+            Promise.resolve(
+                new Response(JSON.stringify(body), {
+                    status,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            )
+        );
+        vi.stubGlobal('fetch', f);
+        return f;
+    };
+    const sent = { status: 'sent', sent: ['u-1'], omitted: [], emailed: ['u-1'], date: '' };
+
+    it("the Session's email POSTs to its route, naming the session", async () => {
+        const f = answer(200, sent);
+        const out = await sendOperatingSessionEmail(S, REQ);
+        expect(out.kind).toBe('sent');
+        expect(f.mock.calls[0][0]).toBe('/v1/operating-session/email');
+        expect(JSON.parse(f.mock.calls[0][1]?.body as string)).toEqual({
+            ...REQ,
+            operating_session_id: S,
+        });
+    });
+
+    it("the Logbook's email keeps its route and names no session", async () => {
+        const f = answer(200, sent);
+        await sendSessionEmail(REQ);
+        expect(f.mock.calls[0][0]).toBe('/v1/session/email');
+        expect(JSON.parse(f.mock.calls[0][1]?.body as string)).toEqual(REQ);
+    });
+
+    it.each(['operating_session_changed', 'not_session_member'])(
+        "the Session's email maps a 409 %s to session_changed",
+        async (code) => {
+            answer(409, { code, message: 'refused' });
+            const out = await sendOperatingSessionEmail(S, REQ);
+            expect(out).toEqual({ kind: 'session_changed', code, message: 'refused' });
+        }
+    );
+
+    it("the Session's email keeps every other answer as the Logbook's has it", async () => {
+        answer(503, { code: 'mailer_disabled', message: 'off' });
+        expect((await sendOperatingSessionEmail(S, REQ)).kind).toBe('mailer_disabled');
+        answer(409, { code: 'something_else', message: 'no' });
+        expect((await sendOperatingSessionEmail(S, REQ)).kind).toBe('invalid');
+    });
+
+    // codex-321: the daemon answers 503 for more than a disabled mailer (it is
+    // busy, or shutting down). Only mailer_disabled says email is not set up.
+    it.each([
+        ['Logbook', (): Promise<{ kind: string }> => sendSessionEmail(REQ)],
+        ['Session', (): Promise<{ kind: string }> => sendOperatingSessionEmail(S, REQ)],
+    ] as const)("the %s's email reads only mailer_disabled as not configured", async (_, send) => {
+        for (const code of ['server_busy', 'shutting_down', 'request_abandoned']) {
+            answer(503, { code, message: 'not now' });
+            expect(await send()).toEqual({ kind: 'server', code, message: 'not now' });
+        }
+        answer(503, { code: 'mailer_disabled', message: 'off' });
+        expect((await send()).kind).toBe('mailer_disabled');
+    });
+
+    it("a timeout on the Session's email is still the outcome-unknown case", async () => {
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(() => Promise.reject(timeoutError()))
+        );
+        const out = await sendOperatingSessionEmail(S, REQ);
+        expect(out.kind === 'network' && out.timedOut).toBe(true);
     });
 });

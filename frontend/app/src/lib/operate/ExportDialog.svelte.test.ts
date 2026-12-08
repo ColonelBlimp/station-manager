@@ -18,6 +18,7 @@ import {
     sessionStateDrawn,
     sessionStateQuestions,
     _resetSessionForTests,
+    _seedSessionForTests,
     type SessionQso,
     type SessionRowLike,
 } from './session.svelte';
@@ -32,25 +33,33 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const urlOf = (input: RequestInfo | URL): string =>
     typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 
-// Add a session QSO with only the fields a test cares about.
+// Add a session QSO with only the fields a test cares about, a row of the
+// open session SESSION.
 function addQso(over: Partial<Omit<SessionQso, 'id'>>): void {
-    addSessionRow({
-        callsign: 'X',
-        timeOn: '',
-        band: '',
-        mode: 'FT8',
-        rstSent: '',
-        rstRcvd: '',
-        name: '',
-        country: '',
-        comment: '',
-        ...over,
-    });
+    _seedSessionForTests(
+        [
+            {
+                callsign: 'X',
+                timeOn: '',
+                band: '',
+                mode: 'FT8',
+                rstSent: '',
+                rstRcvd: '',
+                name: '',
+                country: '',
+                comment: '',
+                ...over,
+            },
+            ...session.qsos,
+        ],
+        SESSION
+    );
 }
 
 // The Session as the daemon holds it: an open session whose rows are whatever
 // `held.rows` is when the page reads them. `reads()` counts those reads.
 const SESSION = '01a1f83c-da20-7000-8000-0000000000a1';
+const NEXT_SESSION = '01a1f83c-da20-7000-8000-0000000000b2';
 const daemonRow = (uuid: string, emailed = false): SessionRowLike => ({
     uuid,
     call: uuid.toUpperCase(),
@@ -71,6 +80,16 @@ const SAME_STATE = {
     state: 'open' as const,
     session: { id: SESSION, openedAt: '2026-11-25T09:15:00Z', sittingStartedAt: null },
 };
+// The state a read draws: SAME_STATE, or another session when a test has
+// moved the daemon on to one.
+const stateOf = (held: { sessionId?: string; generation?: number }) =>
+    held.sessionId === undefined
+        ? SAME_STATE
+        : {
+              ...SAME_STATE,
+              generation: held.generation ?? SAME_STATE.generation,
+              session: { ...SAME_STATE.session, id: held.sessionId },
+          };
 async function daemonSession(held: {
     rows: SessionRowLike[];
     /** When set, each read of the rows waits for it before answering. */
@@ -83,6 +102,9 @@ async function daemonSession(held: {
     stateFails?: boolean;
     /** Counts the reads of the state asked for. */
     stateReads?: number;
+    /** The session the reads name, and its generation, when not SESSION's. */
+    sessionId?: string;
+    generation?: number;
 }): Promise<() => number> {
     let reads = 0;
     setSessionPorts({
@@ -93,8 +115,8 @@ async function daemonSession(held: {
             return Promise.resolve({
                 kind: 'ok',
                 archiveId: TEST_ARCHIVE,
-                generation: 4,
-                sessionId: SESSION,
+                generation: held.generation ?? 4,
+                sessionId: held.sessionId ?? SESSION,
                 members: held.rows,
             });
         },
@@ -105,12 +127,12 @@ async function daemonSession(held: {
             const questionsWhenSent = sessionStateQuestions();
             if (held.state) await held.state;
             if (held.stateFails === true) return 'undrawn';
-            sessionStateDrawn(SAME_STATE, questionsWhenSent);
+            sessionStateDrawn(stateOf(held), questionsWhenSent);
             return 'drawn';
         },
         archive: () => TEST_ARCHIVE,
     });
-    sessionStateDrawn(SAME_STATE);
+    sessionStateDrawn(stateOf(held));
     await flush();
     return () => reads;
 }
@@ -826,10 +848,12 @@ describe('ExportDialog while the Session is behind', () => {
         const held: { rows: SessionRowLike[]; hold?: Promise<void> } = { rows: [daemonRow('u1')] };
         await daemonSession(held);
         const exported: string[][] = [];
-        vi.spyOn(sessionExport, 'exportSessionAdif').mockImplementation((uuids: string[]) => {
-            exported.push(uuids);
-            return Promise.resolve({ kind: 'network', message: 'not under test' });
-        });
+        vi.spyOn(sessionExport, 'exportSessionAdif').mockImplementation(
+            (_s: string, uuids: string[]) => {
+                exported.push(uuids);
+                return Promise.resolve({ kind: 'network', message: 'not under test' });
+            }
+        );
 
         // The operator logs u2 and opens Export at once: the read for it is out.
         let release: () => void = () => {};
@@ -966,10 +990,12 @@ describe('ExportDialog while the Session is behind', () => {
         const held: { rows: SessionRowLike[] } = { rows: [daemonRow('u1')] };
         await daemonSession(held);
         const exported: string[][] = [];
-        vi.spyOn(sessionExport, 'exportSessionAdif').mockImplementation((uuids: string[]) => {
-            exported.push(uuids);
-            return Promise.resolve({ kind: 'network', message: 'not under test' });
-        });
+        vi.spyOn(sessionExport, 'exportSessionAdif').mockImplementation(
+            (_s: string, uuids: string[]) => {
+                exported.push(uuids);
+                return Promise.resolve({ kind: 'network', message: 'not under test' });
+            }
+        );
         operate.exportOpen = true;
         render(ExportDialog);
         flushSync();
@@ -1064,5 +1090,150 @@ describe('ExportDialog while the Session is behind', () => {
         expect(held.stateReads).toBe(before + 1);
         expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
         expect(download()).not.toBeDisabled();
+    });
+});
+
+// W-0029 part 8, criterion B: the daemon refused the request whole, because the
+// session it named is not the one open for this app (operating_session_changed)
+// or a contact it named is not that session's (not_session_member). Nothing was
+// sent or written. The dialog says so in the ruled words, stays open, reads the
+// Session again, and holds both actions until that read has answered; nothing is
+// sent again until the operator clicks again. A refusal is not a failure: no
+// export failure is recorded.
+describe('ExportDialog when the daemon refuses the request as not the session’s', () => {
+    const BEHIND = /being read again from the daemon/;
+    const WORDS = {
+        download: 'The session changed before this could be downloaded. Nothing was downloaded.',
+        send: 'The session changed before this could be sent. Nothing was sent.',
+    } as const;
+    const ROUTE = {
+        download: '/v1/operating-session/export',
+        send: '/v1/operating-session/email',
+    } as const;
+    const send = (): HTMLButtonElement => screen.getByRole('button', { name: /^Send/ });
+    const download = (): HTMLButtonElement => screen.getByRole('button', { name: /^ADIF$/ });
+
+    it.each([
+        ['download', 'operating_session_changed'],
+        ['download', 'not_session_member'],
+        ['send', 'operating_session_changed'],
+        ['send', 'not_session_member'],
+    ] as const)('a %s refused as %s', async (action, code) => {
+        setMailer(true, 'qsl@example.com');
+        let stateAnswers: () => void = () => {};
+        const held: {
+            rows: SessionRowLike[];
+            state?: Promise<void>;
+            stateReads?: number;
+            sessionId?: string;
+            generation?: number;
+        } = {
+            rows: [daemonRow('u2'), daemonRow('u1')],
+        };
+        await daemonSession(held);
+        const asked: { url: string; body: Record<string, unknown> }[] = [];
+        const notified: unknown[] = [];
+        let refuse = true;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+                const url = urlOf(input);
+                if (url === '/v1/notifications') {
+                    notified.push(JSON.parse(init?.body as string));
+                    return Promise.resolve(new Response(null, { status: 204 }));
+                }
+                const body = JSON.parse(init?.body as string) as Record<string, unknown>;
+                asked.push({ url, body });
+                if (refuse) {
+                    // The daemon has moved on: another session is open, with
+                    // another contact. The reads the refusal asks for say so.
+                    held.sessionId = NEXT_SESSION;
+                    held.generation = 5;
+                    held.rows = [daemonRow('u3')];
+                    return Promise.resolve(json({ code, message: 'refused' }, 409));
+                }
+                return Promise.resolve(
+                    url === ROUTE.download ? adif(2, 2, 0) : json(sentReply(body.uuids as string[]))
+                );
+            })
+        );
+        const warn = vi.spyOn(toasts, 'warn');
+        const error = vi.spyOn(toasts, 'error');
+        operate.exportOpen = true;
+        render(ExportDialog);
+        flushSync();
+        const before = held.stateReads ?? 0;
+        // The read the refusal asks for is held, so the hold can be seen.
+        held.state = new Promise<void>((r) => (stateAnswers = r));
+
+        await click(action === 'download' ? /^ADIF$/ : /^Send/);
+
+        // The request named the open session and the contacts, on its route.
+        expect(asked).toHaveLength(1);
+        expect(asked[0].url).toBe(ROUTE[action]);
+        expect(asked[0].body.operating_session_id).toBe(SESSION);
+        expect([...(asked[0].body.uuids as string[])].sort()).toEqual(['u1', 'u2']);
+        // The ruled words, as a warning; no failure, and none recorded.
+        expect(warn).toHaveBeenCalledWith(WORDS[action]);
+        expect(error).not.toHaveBeenCalled();
+        expect(notified).toEqual([]);
+        // The dialog stays open, and the Session is read again.
+        expect(operate.exportOpen).toBe(true);
+        expect(held.stateReads).toBe(before + 1);
+        // Both actions are held until that read has answered.
+        expect(screen.getByText(BEHIND)).toBeInTheDocument();
+        expect(download()).toBeDisabled();
+        expect(send()).toBeDisabled();
+        await fireEvent.click(download());
+        await fireEvent.click(send());
+        await flush();
+        expect(asked).toHaveLength(1);
+
+        refuse = false;
+        stateAnswers();
+        await flush();
+        await flush();
+        flushSync();
+        expect(screen.queryByText(BEHIND)).not.toBeInTheDocument();
+        expect(download()).not.toBeDisabled();
+        expect(send()).not.toBeDisabled();
+        // Nothing was sent again by itself: only the operator's next click
+        // does, and it names what the reads found, not the refused request.
+        expect(asked).toHaveLength(1);
+        await click(action === 'download' ? /^ADIF$/ : /^Send/);
+        expect(asked).toHaveLength(2);
+        expect(asked[1].body.operating_session_id).toBe(NEXT_SESSION);
+        expect(asked[1].body.uuids).toEqual(['u3']);
+    });
+
+    // An ordinary failure is still recorded as one, and a timeout keeps its
+    // outcome-unknown words: the refusal changed neither.
+    it('an export failure after a refusal is still recorded; a refusal never is', async () => {
+        const held: { rows: SessionRowLike[] } = { rows: [daemonRow('u1')] };
+        await daemonSession(held);
+        const notified: unknown[] = [];
+        let status = 409;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+                if (urlOf(input) === '/v1/notifications') {
+                    notified.push(JSON.parse(init?.body as string));
+                    return Promise.resolve(new Response(null, { status: 204 }));
+                }
+                const code = status === 409 ? 'not_session_member' : 'fetch_failed';
+                return Promise.resolve(json({ code, message: 'x' }, status));
+            })
+        );
+        operate.exportOpen = true;
+        render(ExportDialog);
+        flushSync();
+        await click(/^ADIF$/);
+        await flush();
+        flushSync();
+        expect(notified).toEqual([]);
+
+        status = 500;
+        await click(/^ADIF$/);
+        expect(notified).toEqual([{ kind: 'export.adif_failed', count: 1, outcome: 'server' }]);
     });
 });

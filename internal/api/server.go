@@ -101,6 +101,10 @@ type Server struct {
 	// of the file and its naming of the state: the point a test uses to show
 	// nothing can come between the two. Nil in production.
 	sessionReadGap func()
+	// sessionSelectionChecked, when non-nil, runs once the Session's email or
+	// export check has passed and let go of the admission's order, before
+	// anything is fetched (operating_session_delivery.go). Nil in production.
+	sessionSelectionChecked func()
 	// completionDrain waits for FT8 completion logging already earned
 	// (SetCompletionDrain); nil when there is none to wait for.
 	completionDrain func()
@@ -180,7 +184,10 @@ type Server struct {
 	// transaction, with the 1-based attempt number; sessionMarkContext replaces
 	// the derivation of the marking budget; sessionVerifyRead, sessionMark and
 	// sessionStampSync replace the verification read, the database mark and the
-	// stamp-sync enqueue.
+	// stamp-sync enqueue. sessionEmailMargin, when not 0, replaces
+	// sessionEmailResponseMargin in the response's budget (sessionEmailBudget),
+	// so that a test's wait can outlast that budget.
+	sessionEmailMargin     time.Duration
 	sessionEmailAfterSend  func()
 	sessionEmailBeforeMark func(attempt int)
 	sessionMarkContext     func(parent context.Context, deadline time.Time) (context.Context, context.CancelFunc)
@@ -415,11 +422,11 @@ func (s *Server) registerRoutes(mux *routeMux, cfg config.Config, logger *loggin
 	// Tab-out from the Callsign field.
 	apiMux.HandleFunc("GET /v1/enrich/callsign", s.handleEnrichCallsign)
 
-	// Session ADIF email — SessionPanel "send" button. Daemon owns
-	// SMTP creds; SPA owns the session list. Body shape and contract
-	// in handler_session_email.go.
+	// The Logbook's email of selected contacts. Daemon owns SMTP creds. Body
+	// shape and contract in handler_session_email.go. The Session's own email
+	// and export are POST /v1/operating-session/email and /export
+	// (operating_session_delivery.go); POST /v1/session/export is retired.
 	apiMux.Handle("POST /v1/session/email", s.requireArchive(http.HandlerFunc(s.handleSessionEmail)))
-	apiMux.Handle("POST /v1/session/export", s.requireArchive(http.HandlerFunc(s.handleSessionExport)))
 
 	// Durable operator events (W-0001 / ADR 0076; W-0020). The browser records
 	// an allowlisted, typed failure event that must survive toast expiry (the

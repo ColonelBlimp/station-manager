@@ -11,10 +11,10 @@
     import { untrack } from 'svelte';
     import { fade } from 'svelte/transition';
     import { operate, closeExport } from './state.svelte';
-    import { session, refreshSessionRows } from './session.svelte';
+    import { session, refreshSessionRows, sessionMayHaveChanged } from './session.svelte';
     import { sessionActionBlock } from './archiveStores.svelte';
     import { mailer } from './mailer.svelte';
-    import { sendSessionEmail } from '../api/session-email';
+    import { sendOperatingSessionEmail } from '../api/session-email';
     import { exportSessionAdif, downloadTextFile } from '../api/session-export';
     import { recordExportFailed } from '../api/notifications';
     import { OUTCOME_UNKNOWN_LEAD } from '../api/_helpers';
@@ -90,6 +90,7 @@
     const sendSel = $derived(snapshotSelection(sendRows));
     const canSend = $derived(
         mailer.enabled &&
+            session.sessionId !== null &&
             sendRows.length > 0 &&
             recipient.trim() !== '' &&
             recipient.includes('@') &&
@@ -106,8 +107,23 @@
         else toasts.warn(r.text);
     }
 
+    // Both actions name the open session, and the daemon refuses the whole
+    // request, before doing anything, when that session is not the one open for
+    // this app or a contact is not its member (W-0029 part 8). Either way what
+    // the page shows of the Session is out of date. Nothing was sent or written,
+    // so it is not a failure and none is recorded: the Session is read again,
+    // which holds both actions (behindHold) until it has been, and the dialog
+    // stays open for the operator to choose again. The words are the operator's
+    // (ruling 3).
+    function sessionRefused(text: string): void {
+        toasts.warn(text);
+        sessionMayHaveChanged();
+    }
+
     async function downloadAdif(): Promise<void> {
         if (count === 0 || downloading || blocked !== null || behindHold !== null) return;
+        const sessionId = session.sessionId;
+        if (sessionId === null) return;
         const sel = snapshotSelection(session.qsos);
         if (sel.uuids.length === 0) {
             toasts.warn('None of these QSOs can be exported: they have no QSO ID.');
@@ -115,11 +131,15 @@
         }
         downloading = true;
         try {
-            const outcome = await exportSessionAdif(sel.uuids);
+            const outcome = await exportSessionAdif(sessionId, sel.uuids);
             if (outcome.kind === 'ok') {
                 downloadTextFile(outcome.filename, outcome.body);
                 show(exportReport(sel, outcome.counts));
                 closeExport();
+            } else if (outcome.kind === 'session_changed') {
+                sessionRefused(
+                    'The session changed before this could be downloaded. Nothing was downloaded.'
+                );
             } else if (outcome.kind === 'network' && outcome.timedOut === true) {
                 // A timed-out export is AMBIGUOUS about its server-side backup —
                 // not a definite failure. Warn "outcome unknown; export again", and
@@ -142,7 +162,8 @@
     }
 
     async function send(): Promise<void> {
-        if (!canSend) return;
+        const sessionId = session.sessionId;
+        if (!canSend || sessionId === null) return;
         const sel = snapshotSelection(sendRows);
         const to = recipient.trim();
         if (sel.uuids.length === 0) {
@@ -152,7 +173,7 @@
         sending = true;
         const pending = toasts.info('Sending email…', 0);
         try {
-            const outcome = await sendSessionEmail({ to, uuids: sel.uuids });
+            const outcome = await sendOperatingSessionEmail(sessionId, { to, uuids: sel.uuids });
             toasts.dismiss(pending);
             switch (outcome.kind) {
                 case 'sent': {
@@ -167,6 +188,11 @@
                     closeExport();
                     break;
                 }
+                case 'session_changed':
+                    sessionRefused(
+                        'The session changed before this could be sent. Nothing was sent.'
+                    );
+                    break;
                 case 'mailer_disabled':
                     toasts.error('Email not configured (SMTP block missing)');
                     break;

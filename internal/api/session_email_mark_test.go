@@ -5,7 +5,6 @@ import (
 	stderrs "errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -27,12 +26,15 @@ import (
 type markFixture struct {
 	t      *testing.T
 	srv    *Server
+	d      *deliveryFixture // the route the email is sent on
 	fake   *apiSmtpFake
 	lbID   int64
 	synced [][]int64 // each stamp-sync enqueue's ids
 }
 
-func newMarkFixture(t *testing.T) *markFixture {
+// newMarkFixture is a server for the email on route: the marking is the same on
+// the Logbook's route and the Session's (W-0029 part 8, criterion A4).
+func newMarkFixture(t *testing.T, route deliveryRoute) *markFixture {
 	t.Helper()
 	fake := newAPISmtpFake(t)
 	t.Cleanup(fake.close)
@@ -41,7 +43,8 @@ func newMarkFixture(t *testing.T) *markFixture {
 	srv.mailer = email.New(types.SmtpConfig{
 		Enabled: true, Host: host, Port: port, From: "f@x", StartTLS: false, TimeoutSec: 5,
 	}, srv.logger)
-	f := &markFixture{t: t, srv: srv, fake: fake, lbID: createTestLogbook(t, srv, "My Log", "G4ABC")}
+	d := newDeliveryFixture(t, srv, route)
+	f := &markFixture{t: t, srv: srv, d: d, fake: fake, lbID: d.lbID}
 	srv.sessionStampSync = func(_ context.Context, ids []int64) (int, error) {
 		f.synced = append(f.synced, slices.Clone(ids))
 		return len(ids), nil
@@ -54,15 +57,13 @@ func (f *markFixture) qso(call, timeOn string) (int64, string) {
 	f.t.Helper()
 	rec := strings.Replace(testQsoADIF, "M0CMC", call, 1)
 	rec = strings.Replace(rec, "<TIME_ON:4>0845", "<TIME_ON:4>"+timeOn, 1)
-	return submitAndGetID(f.t, f.srv, f.lbID, rec)
+	return f.d.contact(rec)
 }
 
 func (f *markFixture) send(ctx context.Context, uuids ...string) SessionEmailResponse {
 	f.t.Helper()
 	body := `{"to":"manager@example.com","uuids":["` + strings.Join(uuids, `","`) + `"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body)).WithContext(ctx)
-	w := httptest.NewRecorder()
-	f.srv.handleSessionEmail(w, req)
+	w := f.d.postCtx(ctx, body)
 	if w.Code != http.StatusOK {
 		f.t.Fatalf("status = %d, want 200; body = %s", w.Code, w.Body.String())
 	}
@@ -116,7 +117,11 @@ func wantUUIDs(t *testing.T, what string, got, want []string) {
 // compose and the mark. The row is still marked; its revision moved for the stamp
 // and again for the mark; the stamp-sync enqueue carries it.
 func TestSessionEmailMark_StampOnlyChangeIsMarked(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkStampOnlyChangeIsMarked)
+}
+
+func testSessionEmailMarkStampOnlyChangeIsMarked(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	id, uuid := f.qso("M0CMA", "0845")
 	composedRev := f.row(uuid).Revision
 	f.srv.sessionEmailAfterSend = func() { stampUploaded(t, f.srv.db, id) }
@@ -142,6 +147,10 @@ func TestSessionEmailMark_StampOnlyChangeIsMarked(t *testing.T) {
 // Cases 2–5: a real change to emitted contact content, or a deletion, leaves the
 // row unmarked (in sent, not in emailed) so it stays re-sendable.
 func TestSessionEmailMark_ContentChangeOrDeletionIsNotMarked(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailMarkContentChangeOrDeletionIsNotMarked)
+}
+
+func testSessionEmailMarkContentChangeOrDeletionIsNotMarked(t *testing.T, route deliveryRoute) {
 	for name, mutate := range map[string]func(f *markFixture, uuid string){
 		"name edit":          func(f *markFixture, uuid string) { f.patch(uuid, `{"name":"Bob"}`) },
 		"enrichment country": func(f *markFixture, uuid string) { f.patch(uuid, `{"country":"Gabon"}`) },
@@ -153,7 +162,7 @@ func TestSessionEmailMark_ContentChangeOrDeletionIsNotMarked(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newMarkFixture(t)
+			f := newMarkFixture(t, route)
 			_, uuid := f.qso("M0CMA", "0845")
 			f.srv.sessionEmailAfterSend = func() { mutate(f, uuid) }
 
@@ -175,8 +184,10 @@ func TestSessionEmailMark_ContentChangeOrDeletionIsNotMarked(t *testing.T) {
 }
 
 // Case 6: each row of a mixed batch is judged on its own.
-func TestSessionEmailMark_MixedBatch(t *testing.T) {
-	f := newMarkFixture(t)
+func TestSessionEmailMark_MixedBatch(t *testing.T) { eachEmailRoute(t, testSessionEmailMarkMixedBatch) }
+
+func testSessionEmailMarkMixedBatch(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	_, unchanged := f.qso("M0CMA", "0845")
 	stampID, stamped := f.qso("M0CMB", "0846")
 	_, edited := f.qso("M0CMC", "0847")
@@ -203,6 +214,10 @@ func TestSessionEmailMark_MixedBatch(t *testing.T) {
 // Cases 7 and 8: a write between attempt 1's verification and its mark is a lost
 // race; attempt 2 re-verifies — and marks only if the change was bookkeeping.
 func TestSessionEmailMark_LostRaceIsReverified(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailMarkLostRaceIsReverified)
+}
+
+func testSessionEmailMarkLostRaceIsReverified(t *testing.T, route deliveryRoute) {
 	for name, tc := range map[string]struct {
 		write  func(f *markFixture, uuid string)
 		marked bool
@@ -211,7 +226,7 @@ func TestSessionEmailMark_LostRaceIsReverified(t *testing.T) {
 		"content":     {write: func(f *markFixture, uuid string) { f.patch(uuid, `{"name":"Bob"}`) }, marked: false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newMarkFixture(t)
+			f := newMarkFixture(t, route)
 			_, uuid := f.qso("M0CMA", "0845")
 			var attempts []int
 			f.srv.sessionEmailBeforeMark = func(attempt int) {
@@ -244,7 +259,11 @@ func TestSessionEmailMark_LostRaceIsReverified(t *testing.T) {
 // Case 9: three attempts in total, not three retries. A write before every mark
 // leaves the row unmarked after the third.
 func TestSessionEmailMark_AttemptsExhausted(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkAttemptsExhausted)
+}
+
+func testSessionEmailMarkAttemptsExhausted(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	_, uuid := f.qso("M0CMA", "0845")
 	var attempts []int
 	f.srv.sessionEmailBeforeMark = func(attempt int) {
@@ -278,7 +297,11 @@ func failingMarkFrom(f *markFixture, attempt *int, from int, err error) {
 // mark of A is not discarded: emailed = [A], one stamp date, and the stamp-sync
 // enqueue holds exactly [A].
 func TestSessionEmailMark_EarlierConfirmedCommitSurvivesLaterFailures(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkEarlierConfirmedCommitSurvivesLaterFailures)
+}
+
+func testSessionEmailMarkEarlierConfirmedCommitSurvivesLaterFailures(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	idA, a := f.qso("M0CMA", "0845")
 	_, b := f.qso("M0CMB", "0846")
 	attempt := 0
@@ -311,7 +334,11 @@ func TestSessionEmailMark_EarlierConfirmedCommitSurvivesLaterFailures(t *testing
 // marking statement is issued; A stays marked and in the accumulated result. The
 // enqueue is best-effort after a cancellation, so nothing is asserted about it.
 func TestSessionEmailMark_CancellationKeepsConfirmedMarks(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkCancellationKeepsConfirmedMarks)
+}
+
+func testSessionEmailMarkCancellationKeepsConfirmedMarks(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	_, a := f.qso("M0CMA", "0845")
 	_, b := f.qso("M0CMB", "0846")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -344,7 +371,11 @@ func TestSessionEmailMark_CancellationKeepsConfirmedMarks(t *testing.T) {
 // Case 12: an attempt whose transaction was rolled back allows another attempt,
 // which confirms the rows.
 func TestSessionEmailMark_RolledBackAttemptIsRetried(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkRolledBackAttemptIsRetried)
+}
+
+func testSessionEmailMarkRolledBackAttemptIsRetried(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	_, a := f.qso("M0CMA", "0845")
 	calls := 0
 	f.srv.sessionMark = func(ctx context.Context, targets []sqlite.SessionEmailTarget, date string) ([]int64, error) {
@@ -369,9 +400,13 @@ func TestSessionEmailMark_RolledBackAttemptIsRetried(t *testing.T) {
 // confirms it. The driver behaviour itself is pinned in the sqlite package
 // (TestSessionMark_DeferredFKCommitFailureIsUncertainAndRecoverable).
 func TestSessionEmailMark_UncertainCommitIsResolvedByTheNextAttempt(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailMarkUncertainCommitIsResolvedByTheNextAttempt)
+}
+
+func testSessionEmailMarkUncertainCommitIsResolvedByTheNextAttempt(t *testing.T, route deliveryRoute) {
 	for name, committedAnyway := range map[string]bool{"rolled back": false, "actually committed": true} {
 		t.Run(name, func(t *testing.T) {
-			f := newMarkFixture(t)
+			f := newMarkFixture(t, route)
 			_, a := f.qso("M0CMA", "0845")
 			calls := 0
 			f.srv.sessionMark = func(ctx context.Context, targets []sqlite.SessionEmailTarget, date string) ([]int64, error) {
@@ -403,7 +438,11 @@ func TestSessionEmailMark_UncertainCommitIsResolvedByTheNextAttempt(t *testing.T
 // A rollback that itself failed leaves the connection state unknown: the loop
 // stops instead of compounding it.
 func TestSessionEmailMark_RollbackFailureStopsTheLoop(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkRollbackFailureStopsTheLoop)
+}
+
+func testSessionEmailMarkRollbackFailureStopsTheLoop(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	_, a := f.qso("M0CMA", "0845")
 	calls := 0
 	f.srv.sessionMark = func(context.Context, []sqlite.SessionEmailTarget, string) ([]int64, error) {
@@ -425,7 +464,11 @@ func TestSessionEmailMark_RollbackFailureStopsTheLoop(t *testing.T) {
 // context is replaced by one whose expiry the test controls, ended with the cause
 // a passed deadline carries.
 func TestSessionEmailMark_BudgetStopsFurtherAttempts(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkBudgetStopsFurtherAttempts)
+}
+
+func testSessionEmailMarkBudgetStopsFurtherAttempts(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	_, a := f.qso("M0CMA", "0845")
 	_, b := f.qso("M0CMB", "0846")
 
@@ -493,7 +536,11 @@ func TestMarkStopReason(t *testing.T) {
 // A verification read whose rollback failed leaves the connection state unknown:
 // the loop stops, exactly as for the marking transaction, and issues no mark.
 func TestSessionEmailMark_VerificationRollbackFailureStopsTheLoop(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkVerificationRollbackFailureStopsTheLoop)
+}
+
+func testSessionEmailMarkVerificationRollbackFailureStopsTheLoop(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	_, a := f.qso("M0CMA", "0845")
 	reads, marks := 0, 0
 	f.srv.sessionVerifyRead = func(context.Context, []int64) (map[int64]types.Qso, error) {
@@ -515,7 +562,11 @@ func TestSessionEmailMark_VerificationRollbackFailureStopsTheLoop(t *testing.T) 
 
 // An ordinary verification-read error allows another attempt.
 func TestSessionEmailMark_VerificationReadErrorIsRetried(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkVerificationReadErrorIsRetried)
+}
+
+func testSessionEmailMarkVerificationReadErrorIsRetried(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	_, a := f.qso("M0CMA", "0845")
 	reads := 0
 	f.srv.sessionVerifyRead = func(ctx context.Context, ids []int64) (map[int64]types.Qso, error) {
@@ -537,7 +588,11 @@ func TestSessionEmailMark_VerificationReadErrorIsRetried(t *testing.T) {
 // Case 13: an edit reverted before verification leaves the content equal to what
 // was sent — the mark is truthful, so the row is marked.
 func TestSessionEmailMark_EditThenRevertIsMarked(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkEditThenRevertIsMarked)
+}
+
+func testSessionEmailMarkEditThenRevertIsMarked(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	_, a := f.qso("M0CMA", "0845")
 	f.srv.sessionEmailAfterSend = func() {
 		f.patch(a, `{"comment":"temporary"}`)
@@ -552,7 +607,11 @@ func TestSessionEmailMark_EditThenRevertIsMarked(t *testing.T) {
 // Case 14: re-sending an already-emailed row marks it again: the email-mark fields
 // are ignored by the comparison.
 func TestSessionEmailMark_ResendOfEmailedRow(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkResendOfEmailedRow)
+}
+
+func testSessionEmailMarkResendOfEmailedRow(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	_, a := f.qso("M0CMA", "0845")
 	wantUUIDs(t, "first emailed", f.send(context.Background(), a).Emailed, []string{a})
 	f.srv.sessionEmailAfterSend = func() { f.bookkeep(a) }
@@ -570,7 +629,11 @@ func TestSessionEmailMark_ResendOfEmailedRow(t *testing.T) {
 // would have stamped B loses its race, and the later ones fail): one event,
 // A's.
 func TestSessionEmailMark_AStampIsAnnouncedForExactlyTheContactsStamped(t *testing.T) {
-	f := newMarkFixture(t)
+	eachEmailRoute(t, testSessionEmailMarkAStampIsAnnouncedForExactlyTheContactsStamped)
+}
+
+func testSessionEmailMarkAStampIsAnnouncedForExactlyTheContactsStamped(t *testing.T, route deliveryRoute) {
+	f := newMarkFixture(t, route)
 	idA, a := f.qso("M0CMA", "0845")
 	_, b := f.qso("M0CMB", "0846")
 	attempt := 0

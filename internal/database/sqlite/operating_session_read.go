@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	stderr "errors"
 	"time"
 
@@ -155,6 +156,65 @@ func (s *Service) OperatingSessionMembersWithContext(ctx context.Context) (Sessi
 	})
 	if err != nil {
 		return SessionMembers{}, err
+	}
+	return out, nil
+}
+
+// SessionSelection is what an email or export of the open session is checked
+// against (ADR 0100 §7; W-0029 part 8): the open session, with the lifetime
+// that holds it, and how many of the contacts a request names are not its
+// members, of one snapshot of the file.
+type SessionSelection struct {
+	// Open is the open session, nil when none is.
+	Open *OperatingSession
+	// NonMembers is how many of the UUIDs named are not stored as members of
+	// the open session: no contact has the UUID, or its contact is in no
+	// session or in another. A member deleted since is still a member: its
+	// membership is kept (0020_operating_session). With no session open, every
+	// UUID counts.
+	NonMembers int
+	// CloseOwed is whether the start's tests would close Open: an arrival is
+	// owed, or it is of an earlier default. A start whose own test could not
+	// write leaves it open until an admission closes it (codex-321).
+	CloseOwed bool
+}
+
+// nonMembersSQL counts the UUIDs in ?1, a JSON array, that are not stored as
+// members of session ?2, deleted contacts included. The array is one bound
+// argument however many it holds (see stampInTx).
+const nonMembersSQL = `SELECT COUNT(*) FROM json_each(?1) j
+	WHERE NOT EXISTS (SELECT 1 FROM qso q JOIN operating_session_member m ON m.qso_id = q.id
+		WHERE q.uuid = j.value AND m.session_id = ?2)`
+
+// OperatingSessionSelectionWithContext reads the open session, whether a close
+// is owed to it, and how many of uuids, which the caller has made distinct, are
+// not its members, in one snapshot.
+func (s *Service) OperatingSessionSelectionWithContext(ctx context.Context, uuids []string) (SessionSelection, error) {
+	const op errors.Op = "sqlite.Service.OperatingSessionSelectionWithContext"
+	named, err := json.Marshal(uuids)
+	if err != nil {
+		return SessionSelection{}, errors.New(op).WithErr(err).WithMsg("marshal the contacts named")
+	}
+	var out SessionSelection
+	err = s.readSnapshot(ctx, op, "read the operating session's selection", func(ctx context.Context, tx *sql.Tx) error {
+		c := &sessionTx{ctx: ctx, tx: tx, served: s.servedActivation.Load()}
+		var err error
+		if out.Open, err = c.open(); err != nil {
+			return err
+		}
+		session := ""
+		if out.Open != nil {
+			h, err := c.head()
+			if err != nil {
+				return err
+			}
+			session, out.CloseOwed = out.Open.ID, c.closeOwed(h, out.Open)
+		}
+		betweenSessionReads()
+		return tx.QueryRowContext(ctx, nonMembersSQL, string(named), session).Scan(&out.NonMembers)
+	})
+	if err != nil {
+		return SessionSelection{}, err
 	}
 	return out, nil
 }

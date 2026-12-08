@@ -703,8 +703,10 @@ export function sessionStreamLost(): void {
     mark();
 }
 
-/** Test seam — draw rows as if a read of the session shown had answered them. */
-export function _seedSessionForTests(rows: Omit<SessionQso, 'id'>[]): void {
+/** Test seam — draw rows as if a read of the session shown had answered them.
+ *  With sessionId, they are that session's, and it is the session shown. */
+export function _seedSessionForTests(rows: Omit<SessionQso, 'id'>[], sessionId?: string): void {
+    if (sessionId !== undefined) session.sessionId = sessionId;
     session.state = 'open';
     session.rows = 'ok';
     session.qsos = rows.map((r, i) => ({

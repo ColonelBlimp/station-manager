@@ -8,7 +8,7 @@ import {
 import { submitQso } from './qso';
 import { fetchQso, patchQso } from './qso-patch';
 import { exportSessionAdif } from './session-export';
-import { sendSessionEmail } from './session-email';
+import { sendOperatingSessionEmail, sendSessionEmail } from './session-email';
 import { armFt8Tx } from './ft8tx';
 import { claimFt8Profile } from './ft8claim';
 import {
@@ -63,8 +63,9 @@ const guarded: [string, () => Promise<unknown>][] = [
     ['submit', () => submitQso('<CALL:5>VK0YY<EOR>', LIVE_LOGBOOK)],
     ['qso read for edit', () => fetchQso(QSO)],
     ['qso edit', () => patchQso(QSO, { comment: 'x' })],
-    ['session export', () => exportSessionAdif([QSO])],
-    ['session email', () => sendSessionEmail({ to: 'm@example.com', uuids: [QSO] })],
+    ['session export', () => exportSessionAdif(QSO, [QSO])],
+    ['session email', () => sendOperatingSessionEmail(QSO, { to: 'm@example.com', uuids: [QSO] })],
+    ['logbook email', () => sendSessionEmail({ to: 'm@example.com', uuids: [QSO] })],
     ['ft8 arm', () => armFt8Tx(true)],
     ['ft8 answer', () => startFt8Qso('K1ABC', 'FN42', '2026-10-23T12:00:00Z', 1500, 14.074)],
     [

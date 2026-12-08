@@ -1,12 +1,16 @@
-// Session ADIF download — POST /v1/session/export. The daemon rebuilds the
-// ADIF from the live DB rows (the fully enriched stored record — MY_* block,
-// DXCC, zones, lat/lon — NOT the SPA's pre-submit subset) and archives a
-// backup under exports/sent-adif/, then returns the document as an
-// attachment. Same send-UUIDs-not-a-blob contract as session-email; the SPA
-// never composes ADIF itself.
+// Session ADIF download — POST /v1/operating-session/export (W-0029 part 8; it
+// replaced POST /v1/session/export). The request names the open session and
+// the contacts of it to export, and the daemon refuses the whole of it when
+// that session is not the one open for this app or a contact is not its member
+// (session_changed). Otherwise it rebuilds the ADIF from the live DB rows (the
+// fully enriched stored record — MY_* block, DXCC, zones, lat/lon — NOT the
+// SPA's pre-submit subset) and archives a backup under exports/sent-adif/, then
+// returns the document as an attachment. Same send-UUIDs-not-a-blob contract as
+// session-email; the SPA never composes ADIF itself.
 
 import { readJsonBody, isPlainObject, WRITE_TIMEOUT_MS } from './_helpers';
 import { guardedFetch } from './archive-guard';
+import { sessionChanged, type SessionChanged } from './operating-session';
 import type { ExportCounts } from '../operate/sessionAccounting';
 
 export type SessionExportOutcome =
@@ -15,6 +19,7 @@ export type SessionExportOutcome =
     // it sent; null never becomes a success claim.
     | { kind: 'ok'; filename: string; body: string; counts: ExportCounts | null }
     | { kind: 'no_qsos'; message: string }
+    | SessionChanged
     | { kind: 'invalid'; code: string; message: string }
     | { kind: 'server'; code: string; message: string }
     | { kind: 'aborted'; message: string }
@@ -50,15 +55,16 @@ function filenameFrom(header: string | null): string {
 }
 
 export async function exportSessionAdif(
+    sessionId: string,
     uuids: string[],
     signal?: AbortSignal
 ): Promise<SessionExportOutcome> {
     const fetched = await guardedFetch(
-        '/v1/session/export',
+        '/v1/operating-session/export',
         {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ uuids }),
+            body: JSON.stringify({ operating_session_id: sessionId, uuids }),
             signal,
         },
         // Export archives a backup server-side — a state-mutating write — so it
@@ -87,6 +93,8 @@ export async function exportSessionAdif(
     const err = isPlainObject(parsed) ? (parsed as unknown as DaemonError) : null;
     const code = err?.code ?? 'unknown_error';
     const message = err?.message ?? `HTTP ${response.status}`;
+    const refused = sessionChanged(response.status, code, message);
+    if (refused !== null) return refused;
     if (response.status === 400 && code === 'no_qsos') {
         return { kind: 'no_qsos', message };
     }

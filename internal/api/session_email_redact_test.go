@@ -7,7 +7,6 @@ package api
 import (
 	"bytes"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -17,20 +16,22 @@ import (
 )
 
 func TestSessionEmail_SendFailure_LogsToDomainNotRawRecipient(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailSendFailureLogsToDomainNotRawRecipient)
+}
+
+func testSessionEmailSendFailureLogsToDomainNotRawRecipient(t *testing.T, route deliveryRoute) {
 	buf := &bytes.Buffer{}
 	srv := testServerWithLogger(t, nil, nil, logging.NewForWriter(buf))
+	prepareApp(t, srv)
 	// Dead SMTP port → Send fails, handler takes the smtp_failure error path.
 	srv.mailer = email.New(types.SmtpConfig{
 		Enabled: true, Host: "127.0.0.1", Port: 1, From: "daemon@station.example", TimeoutSec: 1,
 	}, srv.logger)
 
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	uuid := submitTestQsoUUID(t, srv, lbID)
+	f := newDeliveryFixture(t, srv, route)
+	_, uuid := f.contact(testQsoADIF)
 
-	body := `{"to":"alice@recipient.example","uuids":["` + uuid + `"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(`{"to":"alice@recipient.example","uuids":["` + uuid + `"]}`)
 
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502; body = %s", w.Code, w.Body.String())

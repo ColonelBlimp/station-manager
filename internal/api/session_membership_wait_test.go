@@ -646,15 +646,17 @@ func TestAdmission_AReadWhoseCallerHasGoneIsNotMade(t *testing.T) {
 }
 
 // A guard on the source: giving up the wait for the admission's order is for
-// the two reads only. Everything that changes the admission or the session
-// takes the order with Lock and is not abandoned with its caller: an admission
-// or an exit that stopped halfway because a request was cancelled would leave
-// the scopes stopped, or a seal taken, with nobody to finish.
+// the reads only. Everything that changes the admission or the session takes
+// the order with Lock and is not abandoned with its caller: an admission or an
+// exit that stopped halfway because a request was cancelled would leave the
+// scopes stopped, or a seal taken, with nobody to finish.
 //
 // The guard is on the admission's own mutex and on the path to it: a TryLock
 // of that mutex is made in tryForRead alone; tryForRead is called by
 // lockUnlessGone alone; that by the two reads; and the session's read by its
-// handler. Another mutex in the package, or one acquisition written once and
+// handler and by the check of the Session's email and export
+// (checkSessionSelection, W-0029 part 8), which reads and changes nothing: a
+// caller gone before it has read is sent nothing. Another mutex in the package, or one acquisition written once and
 // called twice, is no business of this guard's.
 func TestSource_OnlyTheTwoReadsGiveUpTheOrder(t *testing.T) {
 	files, err := filepath.Glob("*.go")
@@ -734,7 +736,7 @@ func TestSource_OnlyTheTwoReadsGiveUpTheOrder(t *testing.T) {
 		"TryLock of the admission's order": {"tryForRead"},
 		"tryForRead":                       {"lockUnlessGone"},
 		"lockUnlessGone":                   {"observeUnlessGone", "read"},
-		"observeUnlessGone":                {"handleOperatingSessionRead"},
+		"observeUnlessGone":                {"checkSessionSelection", "handleOperatingSessionRead"},
 	} {
 		var got []string
 		for from := range callers[called] {

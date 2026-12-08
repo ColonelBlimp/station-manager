@@ -31,6 +31,10 @@ const guardFixtureADIF = `<CALL:5>JA8EP<BAND:3>20m<MODE:3>SSB<FREQ:6>14.200<QSO_
 
 const guardSubmitADIF = `<CALL:5>VK0YY<BAND:3>20m<MODE:3>SSB<FREQ:6>14.210<QSO_DATE:8>20261023<TIME_ON:4>1240<TIME_OFF:4>1241<RST_SENT:2>59<RST_RCVD:2>59<STATION_CALLSIGN:5>G4ABC<EOR>`
 
+// guardSessionID is the session the Session's routes name in the guard's table:
+// the guard refuses before any session is looked at.
+const guardSessionID = "01a1f83c-da20-7000-8000-0000000000a1"
+
 type guardFixture struct {
 	srv  *Server
 	lbID int64
@@ -123,8 +127,13 @@ func protectedOps() []guardedOp {
 		{"submit", http.MethodPost, func(f guardFixture) string { return fmt.Sprintf("/v1/qso?logbook=%d", f.lbID) }, "application/x-adif", fixed(guardSubmitADIF)},
 		{"patch", http.MethodPatch, func(f guardFixture) string { return "/v1/qso/" + f.uuid }, ctJSON, fixed(`{"comment":"home-edit"}`)},
 		{"delete", http.MethodDelete, func(f guardFixture) string { return "/v1/qso/" + f.uuid }, "", fixed("")},
-		{"export", http.MethodPost, fixed("/v1/session/export"), ctJSON, func(f guardFixture) string { return `{"uuids":["` + f.uuid + `"]}` }},
-		{"email", http.MethodPost, fixed("/v1/session/email"), ctJSON, func(f guardFixture) string {
+		{"session export", http.MethodPost, fixed("/v1/operating-session/export"), ctJSON, func(f guardFixture) string {
+			return `{"operating_session_id":"` + guardSessionID + `","uuids":["` + f.uuid + `"]}`
+		}},
+		{"session email", http.MethodPost, fixed("/v1/operating-session/email"), ctJSON, func(f guardFixture) string {
+			return `{"operating_session_id":"` + guardSessionID + `","to":"manager@example.com","uuids":["` + f.uuid + `"]}`
+		}},
+		{"logbook email", http.MethodPost, fixed("/v1/session/email"), ctJSON, func(f guardFixture) string {
 			return `{"to":"manager@example.com","uuids":["` + f.uuid + `"]}`
 		}},
 		{"ft8 arm on", http.MethodPost, fixed("/v1/ft8/tx/arm"), ctJSON, fixed(`{"armed":true}`)},

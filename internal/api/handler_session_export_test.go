@@ -2,24 +2,22 @@ package api
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-// postExport drives handleSessionExport with a JSON body.
-func postExport(t *testing.T, srv *Server, body string) *httptest.ResponseRecorder {
+// The Session's export, POST /v1/operating-session/export (W-0029 part 8; it
+// replaced POST /v1/session/export). Each request names the fixture app's open
+// session; the contacts are its members.
+
+func newExportFixture(t *testing.T) *deliveryFixture {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/export", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	srv.handleSessionExport(w, req)
-	return w
+	return newDeliveryFixture(t, appTestServer(t, nil, nil), sessionExportRoute)
 }
 
 func TestSessionExport_MissingUUIDs_Returns400(t *testing.T) {
-	srv := testServer(t)
-	w := postExport(t, srv, `{"uuids":[]}`)
+	f := newExportFixture(t)
+	w := f.post(`{"uuids":[]}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400; body = %s", w.Code, w.Body.String())
 	}
@@ -29,7 +27,7 @@ func TestSessionExport_MissingUUIDs_Returns400(t *testing.T) {
 }
 
 func TestSessionExport_TooManyUUIDs_Returns400(t *testing.T) {
-	srv := testServer(t)
+	f := newExportFixture(t)
 
 	var b strings.Builder
 	b.WriteString(`{"uuids":[`)
@@ -41,7 +39,7 @@ func TestSessionExport_TooManyUUIDs_Returns400(t *testing.T) {
 	}
 	b.WriteString(`]}`)
 
-	w := postExport(t, srv, b.String())
+	w := f.post(b.String())
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400; body = %s", w.Code, w.Body.String())
 	}
@@ -50,9 +48,12 @@ func TestSessionExport_TooManyUUIDs_Returns400(t *testing.T) {
 	}
 }
 
-func TestSessionExport_AllUnknownUUIDs_Returns400NoQsos(t *testing.T) {
-	srv := testServer(t)
-	w := postExport(t, srv, `{"uuids":["00000000-0000-0000-0000-000000000000"]}`)
+// Every member named was deleted since the page read it: nothing can be
+// exported, as before part 8 (a UUID never stored is now refused as not a
+// member; see operating_session_delivery_test.go).
+func TestSessionExport_AllMembersDeleted_Returns400NoQsos(t *testing.T) {
+	f := newExportFixture(t)
+	w := f.post(`{"uuids":["` + f.missing() + `"]}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400; body = %s", w.Code, w.Body.String())
 	}
@@ -62,11 +63,10 @@ func TestSessionExport_AllUnknownUUIDs_Returns400NoQsos(t *testing.T) {
 }
 
 func TestSessionExport_Success_ReturnsAdifAttachmentAndArchives(t *testing.T) {
-	srv := testServer(t)
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	uuid := submitTestQsoUUID(t, srv, lbID)
+	f := newExportFixture(t)
+	_, uuid := f.contact(testQsoADIF)
 
-	w := postExport(t, srv, `{"uuids":["`+uuid+`"]}`)
+	w := f.post(`{"uuids":["` + uuid + `"]}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", w.Code, w.Body.String())
 	}
@@ -90,23 +90,25 @@ func TestSessionExport_Success_ReturnsAdifAttachmentAndArchives(t *testing.T) {
 	}
 
 	// Backup-on-export: a copy was archived under exports/sent-adif/.
-	entries := readArchiveDir(t, srv)
+	entries := readArchiveDir(t, f.srv)
 	if len(entries) != 1 {
 		t.Fatalf("archive dir has %d entries, want 1 (the exported backup)", len(entries))
 	}
 }
 
 func TestSessionExport_BadFilename_Returns400(t *testing.T) {
-	srv := testServer(t)
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	uuid := submitTestQsoUUID(t, srv, lbID)
+	f := newExportFixture(t)
+	_, uuid := f.contact(testQsoADIF)
 
 	// A traversal filename must be rejected before any archive write.
-	w := postExport(t, srv, `{"uuids":["`+uuid+`"],"filename":"../escape.adi"}`)
+	w := f.post(`{"uuids":["` + uuid + `"],"filename":"../escape.adi"}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400; body = %s", w.Code, w.Body.String())
 	}
 	if !strings.Contains(w.Body.String(), "invalid_field_value") {
 		t.Errorf("body should carry invalid_field_value; got %s", w.Body.String())
+	}
+	if entries := readArchiveDir(t, f.srv); len(entries) != 0 {
+		t.Errorf("archive dir has %d entries after a refused filename, want 0", len(entries))
 	}
 }

@@ -28,26 +28,33 @@ import (
 // budget 15 s). The 200 must still reach the client — which requires the
 // handler to extend its own response write deadline past the mailer's budget.
 func TestSessionEmail_SuccessOutlivesWriteTimeout(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailSuccessOutlivesWriteTimeout)
+}
+
+func testSessionEmailSuccessOutlivesWriteTimeout(t *testing.T, route deliveryRoute) {
 	fake := newAPISmtpFake(t)
 	fake.stall = 2500 * time.Millisecond
 	defer fake.close()
 	host, port := fake.hostPort()
 
-	srv := testServerWithMailer(t, types.SmtpConfig{
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
 		Enabled:    true,
 		Host:       host,
 		Port:       port,
 		From:       "f@x",
 		StartTLS:   false,
 		TimeoutSec: 15,
-	})
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	uuid := submitTestQsoUUID(t, srv, lbID)
+	}), route)
+	srv := f.srv
+	_, uuid := f.contact(testQsoADIF)
 
 	ts := appSocket(t, srv, func(ts *httptest.Server) { ts.Config.WriteTimeout = 1 * time.Second })
 
 	body := `{"to":"manager@example.com","uuids":["` + uuid + `"]}`
-	req, err := http.NewRequest(http.MethodPost, ts.URL+"/v1/session/email", strings.NewReader(body))
+	if route.session {
+		body = namingSession(t, body, f.session)
+	}
+	req, err := http.NewRequest(http.MethodPost, ts.URL+route.path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}

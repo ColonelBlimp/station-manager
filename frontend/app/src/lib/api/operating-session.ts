@@ -7,7 +7,9 @@
     and from the Session panel: each carries a generation (of the state the
     page showed, or of the list a session was chosen from), and the archive the
     page is bound to. GET /v1/operating-session/closed is Continue's list, a
-    page at a time (part 6).
+    page at a time (part 6). POST /v1/operating-session/email and /export are
+    the Session's own email and download (part 8): session-email.ts and
+    session-export.ts send them, and sessionChanged below reads their refusal.
 
     Two rules shape the outcomes here.
       - A read that fails, or that the page cannot understand, is an ERROR. It
@@ -26,6 +28,30 @@ import {
     safeFetch,
     WRITE_TIMEOUT_MS,
 } from './_helpers';
+
+/**
+ * The daemon refused a request of the Session's email or download whole,
+ * before doing anything (W-0029 part 8): the session it named is not the one
+ * open for this app (operating_session_changed), or a contact it named is not
+ * that session's (not_session_member). Either way nothing was sent or written,
+ * and the page reads the Session again; `code` says which it was.
+ */
+export interface SessionChanged {
+    kind: 'session_changed';
+    code: string;
+    message: string;
+}
+
+/** The refusal above, or null when the answer is anything else. */
+export function sessionChanged(
+    status: number,
+    code: string,
+    message: string
+): SessionChanged | null {
+    if (status !== 409) return null;
+    if (code !== 'operating_session_changed' && code !== 'not_session_member') return null;
+    return { kind: 'session_changed', code, message };
+}
 
 /** The states the daemon names (internal/api/operating_session.go). */
 export type SessionStateName =

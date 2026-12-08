@@ -25,15 +25,16 @@ import (
 // by the export and email handlers.
 const maxSessionQsoUUIDs = 10000
 
-// SessionExportRequest is the SPA's POST body for a download: the canonical
-// UUIDs of the session QSOs to export, plus an optional filename. Same
-// daemon-rebuilds-from-DB contract as the email path — the client sends
-// identifiers, never a blob — so the downloaded ADIF carries the fully
-// enriched stored record (MY_* block, DXCC, zones, lat/lon), not the SPA's
-// pre-submit subset.
-type SessionExportRequest struct {
-	UUIDs    []string `json:"uuids"`
-	Filename string   `json:"filename,omitempty"`
+// OperatingSessionExportRequest is the SPA's POST body for a download: the
+// open session it is of, the canonical UUIDs of its contacts to export, and an
+// optional filename. Same daemon-rebuilds-from-DB contract as the email path —
+// the client sends identifiers, never a blob — so the downloaded ADIF carries
+// the fully enriched stored record (MY_* block, DXCC, zones, lat/lon), not the
+// SPA's pre-submit subset.
+type OperatingSessionExportRequest struct {
+	OperatingSessionID string   `json:"operating_session_id"`
+	UUIDs              []string `json:"uuids"`
+	Filename           string   `json:"filename,omitempty"`
 }
 
 // fetchSessionQsos loads QSOs by UUID in request order. A UUID that does not
@@ -72,20 +73,25 @@ func (s *Server) fetchSessionQsos(
 	return qsos, omitted, nil
 }
 
-// handleSessionExport rebuilds the session's ADIF from the live DB rows and
-// returns it as a downloadable attachment. Mirrors handleSessionEmail's
+// handleOperatingSessionExport rebuilds the session's ADIF from the live DB
+// rows and returns it as a downloadable attachment. Mirrors handleSessionEmail's
 // fetch+compose+archive, minus the SMTP send — so a download backs up to the
 // same exports/sent-adif/ dir (best-effort) and carries identical, fully
 // enriched records. Always-on route (no mailer gating); export never marks
 // rows (only an email stamps "forwarded").
 //
+// POST /v1/operating-session/export (W-0029 part 8; it replaced POST
+// /v1/session/export). The request names the open session, and is served only
+// if checkSessionSelection passes it.
+//
 //	200  application/x-adif attachment
-//	400  missing_required_field (no uuids) / invalid_field_value (bad filename) / no_qsos
+//	400  missing_required_field (no uuids, no session) / invalid_field_value (bad filename, session id) / no_qsos
+//	409  operating_session_changed / not_session_member
 //	500  fetch_failed / adif_compose_failed
-func (s *Server) handleSessionExport(w http.ResponseWriter, r *http.Request) {
-	const op errors.Op = "api.handleSessionExport"
+func (s *Server) handleOperatingSessionExport(w http.ResponseWriter, r *http.Request) {
+	const op errors.Op = "api.handleOperatingSessionExport"
 
-	var req SessionExportRequest
+	var req OperatingSessionExportRequest
 	if !s.readJSONBody(w, r, op, &req) {
 		return
 	}
@@ -103,6 +109,10 @@ func (s *Server) handleSessionExport(w http.ResponseWriter, r *http.Request) {
 	}
 	// Dedupe (first-occurrence order) so a repeated UUID isn't emitted twice.
 	reqUUIDs := dedupeStrings(req.UUIDs)
+	// After the wait for the order, the listener's own budget runs again.
+	if !s.checkSessionSelection(w, r, op, "session export", req.OperatingSessionID, reqUUIDs, s.httpServer.WriteTimeout) {
+		return
+	}
 
 	qsos, omitted, ferr := s.fetchSessionQsos(r.Context(), reqUUIDs, "session export")
 	if ferr != nil {

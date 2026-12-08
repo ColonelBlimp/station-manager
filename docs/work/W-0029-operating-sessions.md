@@ -8631,3 +8631,255 @@ work. The cases that prove it (codex-320):
   asked, and A's request is served.
 - Every selected member deleted: the recovery refusal comes first; after Continue the same
   selection meets 400 `no_qsos`.
+
+**Item 7 ruled** (the operator, 2026-12-05: "Item 7 agreed"). Every criterion of part 8 is
+now ruled. The operator then directed the build ("then build part 8").
+
+### Part 8: built (2026-12-05; Codex's reviews fixed 2026-12-07 and 2026-12-08; committed 2026-12-08, not deployed)
+
+**The daemon.**
+- `POST /v1/operating-session/email` and `/export` (`internal/api/operating_session_delivery.go`),
+  archive-guarded. `POST /v1/session/export` is no longer registered: it answers 404
+  `not_found`. `POST /v1/session/email` is the Logbook's route, unchanged.
+- The email is one path from validation to report, shared by both email routes
+  (`emailSessionQsos`). The Session's route passes it a check, run after validation and
+  before the fetch; the Logbook's passes none. The export runs the same check after its
+  own validation.
+- The check (`checkSessionSelection`) reads the open session, its holder and how many
+  named UUIDs are not stored as its members, deleted contacts included, in one snapshot
+  (`OperatingSessionSelectionWithContext`, `internal/database/sqlite/operating_session_read.go`).
+  It reads them under the admission's order, with the current lifetime and the closing
+  phase, and lets the order go before anything is fetched.
+- Refusals:
+  - 409 `operating_session_changed` is decided first, then 409 `not_session_member`;
+  - 500 `fetch_failed` when the read fails;
+  - 400 when the id is missing or not a UUIDv7.
+- A refusal is logged with its code, the count named and the count not members.
+- The HTTP reference (`docs/v2-design/api-endpoints.md`) has the two routes and the Logbook
+  route's note.
+
+**The page.**
+- `exportSessionAdif(sessionId, uuids)` and `sendOperatingSessionEmail(sessionId, req)` name
+  the session. `sendSessionEmail` stays the Logbook's, on its route. Both 409 codes are read
+  as one outcome, `session_changed` (`sessionChanged`, `lib/api/operating-session.ts`).
+- The Export dialog sends `session.sessionId`, captured at the click, and holds both
+  actions while none is shown.
+- On a refusal the dialog:
+  - shows the ruled words as a warning;
+  - reads the Session again (`sessionMayHaveChanged`: the state and the rows);
+  - stays open;
+  - records no export failure.
+  The existing hold then shows "The Session is being read again…" and holds Download and
+  Send until the read has answered.
+
+**Decisions made in the build, for review** (Claude's; not rulings):
+1. **The restart window.** After a daemon restart, before any app has been admitted again,
+   the session is served to the lifetime that holds it, and to no one else.
+   - That is the app the state read names it open for then (`sessionResponse`).
+   - Its shell admits it again when it sees the restart.
+   - codex-320's case "an ordinary daemon restart with A still running … A's request is
+     served" is met before and after that admission.
+   - B, and a request with no lifetime, are refused in the window.
+   - The stricter choice, refusing everyone until an app is admitted, would refuse A for
+     the moment between the restart and its admission. Reversion R2 shows the tests tell
+     the two apart.
+   - Narrowed after codex-321: a session the start's own test owed a close (an arrival, or
+     a later default) and could not close is refused to every app, A included, until an
+     admission closes it.
+2. **Where the words appear.** They are a warning toast, as every other outcome of the
+   dialog is, and the dialog's own hold line says the Session is being read again. B1 says
+   "the dialog says"; if the operator wants the words inside the dialog instead, that is a
+   change of placement only.
+3. **Order within a request:**
+   - the archive guard;
+   - the mailer (email);
+   - the body's validation up to the fetch;
+   - the session id;
+   - the snapshot check.
+
+   A request with no `uuids` and no session id gets the `uuids` error, as on the Logbook's
+   route. A filename is checked where it always was, after the compose, so a request the
+   check refuses is refused before its filename is looked at.
+6. **A structural guard extended.** `TestSource_OnlyTheTwoReadsGiveUpTheOrder` allows only
+   reads to give up waiting for the admission's order when their caller has gone. The check
+   is such a read, and changes nothing, so it is added to the guard's list of callers. A
+   caller gone before the check has read is sent nothing.
+4. **The closing phase** is refused by its own clause. In production the archive manager's
+   seal keeps any session from opening in the phase. The test bed's switch takes no seal, so
+   the test also refuses a session a live contact opened in the phase (reversion R4).
+5. **A page with no session shown** cannot download or send. With rows shown, a session
+   always is, so this is defensive. The dialog tests' seeded rows now name their session
+   (`_seedSessionForTests(rows, sessionId)`).
+
+**Evidence** (2026-12-05, this tree):
+- **Go RED:** every session-route test failed with 404; the retired-route test failed with
+  200; the Logbook halves passed (46).
+- **Go GREEN:** `go test ./internal/api/ ./internal/database/sqlite/ -race` over the session,
+  delivery, email, mark, export, guard and switch tests.
+- **Go reversions, 14, each in its own copy, each red at its claimed assertion:**
+  - R1a: served whenever open;
+  - R1b: the state read's naming;
+  - R2: the restart window strict;
+  - R3: held by nobody served;
+  - R4: the closing phase served;
+  - R5: no membership check;
+  - R6: a deleted member counted as a non-member;
+  - R7: the order held into the fetch;
+  - R8: the email's check after its backup;
+  - R9: the old export route kept;
+  - R10: the Logbook's route checked;
+  - R11: a UUID in the refusal's log;
+  - R12: an unreadable membership as 503;
+  - R13: the export unchecked.
+- **Stress:** six copies of the race-built package, every core busy, `GOMAXPROCS=2`:
+  - the delivery tests and the three racing email tests, 25 times;
+  - the mark, export and guard tests, 8 times;
+  - all passed.
+- **Page RED:** 40 failing for the old signature, the missing wrapper, the old routes, and a
+  refusal recorded as a failure.
+- **Page GREEN:** lint, format check, `svelte-check --fail-on-warnings`, and `vitest run`
+  (244 files, 3,512 tests).
+- **Page reversions, 9, each red at its claimed assertion:**
+  - F1: a refusal as a failure;
+  - F2: no read again;
+  - F3: the rows read without the state;
+  - F4: the dialog closed;
+  - F5: the export unnamed;
+  - F6: Send on the Logbook's route;
+  - F7: one code only;
+  - F8: the Logbook's email on the Session's route;
+  - F9: any 409 as a refusal.
+- **Maintainability report:** 0 regressions.
+- **`task ci:local`:** the first run failed on that structural guard, which the focused runs
+  had left out (choice 6). After the guard's list was extended, `internal/api` and
+  `internal/database/sqlite` passed whole under `-race`, and the second run passed
+  (2026-12-07).
+
+**Codex's review (codex-321, 2026-12-07), and what was done** (claude-696):
+1. **A start that could not close the session.** The startup check logs a failure and goes
+   on, leaving the close to the admission, so the restart window could serve its holder a
+   session owed a close. The selection's snapshot now also reads whether the start's tests
+   would close the open session (`SessionSelection.CloseOwed`, from the start's own
+   `arrivalOwed` and `closeOwed`, which `start` now uses too). Such a session is refused to
+   everyone. Tested on both routes, for an arrival and for a later default, with the close
+   refused by a trigger. The ordinary-restart test now runs the start's test as well.
+2. **The email's deadline.** The check could spend the response's write deadline waiting
+   for the admission's order, during an exit's completion drain for example. The deadline,
+   and the stamp's budget within it, are now set again once the check has passed. The test
+   holds the order and asserts the budget runs from its release.
+3. **503 `request_abandoned`** is documented on both routes, and tested: a caller gone
+   while the check waited gets nothing delivered.
+4. **The page read every 503 from the email as "Email not configured"** (`server_busy` and
+   `shutting_down` included). Only `mailer_disabled` reads so now, on both email routes;
+   the rest are failures that sent nothing.
+5. **The dialog's refusal test** now has the daemon move to another session, with another
+   contact, so a retry that reused the refused request would fail.
+
+Codex recommended accepting choices 2 (the toast) and 6 (the guard). **Ruled** (operator,
+2026-12-08: "1,2,6 accepted"): choice 1 as narrowed above, choice 2 (the words as a warning
+toast) and choice 6 (the guard's list extended) stand as built.
+
+**Evidence for the review's fixes** (2026-12-07):
+- **Go RED:** the holder was served an owed session (200), on both routes, for both causes.
+  The stamp's budget ended 29.9989 s after the wait, not 30 s.
+- **Go reversions, 4, each in its own copy, each red at its claimed assertion:**
+  - G1: the owed clause dropped (A served);
+  - G2: no fresh deadline (the budget short; the old deadline test still passed);
+  - G3: the abandoned branch dropped (409, not 503);
+  - G4: the served activation not read (only the arrival case red).
+- **Page RED:** both email routes read `server_busy` as `mailer_disabled`.
+- **Page reversions, 2:** P1 kept the first session's id, and P2 reused the first payload;
+  each was red at the new assertion.
+- **Still to do:** the whole gates again (`task ci:local`), and the operator's commit and
+  deploy. The acceptance at the station is the operator's.
+
+`task ci:local` passed on that tree (2026-12-08).
+
+**Codex's second review (codex-322, 2026-12-08), and what was done** (claude-697):
+1. **A refusal after a long wait could be lost.** The email armed its deadline before the
+   check and re-armed it only after a pass, so a 409 written after a wait longer than the
+   first deadline met a deadline already passed. The export never re-armed, so its 409 or its
+   file met the listener's. Re-arming after the wait does not help in general either: Go does
+   not extend a write deadline that has passed (`ResponseController.SetWriteDeadline`), and
+   over HTTP/2 the stream is already reset. On the daemon's HTTP/1.1 it happened to work for a
+   successful email. Now the check clears the deadline before it waits, and arms the route's
+   own budget when the wait ends, before anything is written: the email's (the mailer's
+   timeout and its margin) or the export's (the listener's `write_timeout_sec`). The email
+   arms its budget only after the check. Tested on a socket with a short write timeout, both
+   routes, refused and served, over HTTP/1.1 and HTTP/2: the caller that stays gets its 409
+   or its delivery, nothing is delivered on a refusal, and the answer begins with the
+   route's budget from the end of the wait. A test seam, `sessionEmailMargin`, shortens the
+   email's margin so that a wait can outlast it.
+2. **The state read showed an owed session open to its holder** (left unchanged in
+   claude-696). `GET /v1/operating-session` now answers 503 `operating_session_unavailable`
+   when the start's own test owes the open session a close (`OperatingSessionState.CloseOwed`,
+   the same test as the selection's). It does so for every reader, after the file is
+   writable again, and until a transaction makes the close; an admission does. The archive
+   switch's closing phase is answered first. An ordinary restart still shows the holder its
+   session. The page already holds both actions after a failed read; nothing changed there.
+
+**Evidence for the second review's fixes** (2026-12-08):
+- **RED:**
+  - the holder read 200 `open`, for both causes;
+  - on the socket, the export's refusal and file were never received, over either protocol;
+    the email's refusal likewise; the email's success was never received over HTTP/2. Over
+    HTTP/1.1 it was, as expected.
+- **Reversions, 4, each in its own copy, each red at its claimed assertion:**
+  - S1: the read's owed clause dropped (both causes red);
+  - S2: the read without the served activation (only the arrival red);
+  - D1: the deadline not cleared before the wait (every HTTP/2 case red; HTTP/1.1 green, as
+    predicted);
+  - D2: no budget armed after the wait (the answer began with no deadline: the export's four
+    cases and the email's two refusals red; the email's sends green, as it arms its own).
+  - My first S1 and S2 copies did not build, because my replacement text had a stray
+    backslash. No verdict was taken from them; they were rerun.
+- **Gates:** gofmt and vet. `internal/database/sqlite`, `cmd/smd` and `internal/api` pass whole
+  under `-race`. Stress: six race-built copies of `internal/api`, every core busy,
+  `GOMAXPROCS=2`, every delivery and read test and the email's deadline test 8 times; all
+  passed. Maintainability report: 0 regressions. `task docs:check`, `git diff --check` and the
+  context gate pass. No page code changed.
+- **Still to do:** `task ci:local` once more, and the operator's commit and deploy.
+
+**Codex's third review (codex-323, 2026-12-08), and what was done** (claude-698):
+- **The second review's fix 2 stopped the desktop's exit while a close is owed.** The shell
+  reads `GET /v1/operating-session` for the archive and generation of its exit report
+  (`desktop/src/closing.mjs`, `reportExit`), and sent no exit on the new 503. While a close is
+  owed nobody has been admitted, so every exit is decided as a lifetime that is not current:
+  B, which holds nothing, is acknowledged, and A, which holds the owed session, gets the
+  terminal refusal. Neither reached the daemon. Codex withdrew the bare 503 it recommended in
+  codex-322.
+- **Now:** the read's refusal has its own code, **503 `operating_session_close_owed`**, and
+  carries `archive_id` and `generation` beside the error fields, and nothing of the session.
+  The shell sends its exit from a 200 or from that refusal; any other answer, a failed read
+  included (`operating_session_unavailable`, which carries neither field), still sends none.
+  The session stays withheld: Send and Download stay held, and the delivery routes refuse it
+  as before.
+- **Evidence:**
+  - RED: every reader got `operating_session_unavailable` with no archive or generation; the
+    shell's `reportExit` against the refusal answered `{state: 'unconfirmed', sent: false}`
+    after the GET alone, as Codex measured.
+  - Daemon, both causes: the refusal names the served archive and the file's generation and
+    no other field, for A, B and a reader with no lifetime while the fault stands, and for A
+    and B once it has cleared. Then the shell's sequence, read and exit at what was read: A
+    is refused for good, B is acknowledged and recorded, the owed session stays open, and
+    the read still refuses. (The exit first checks for one already recorded; for a fresh
+    exit of a lifetime that is not current, it reads the open session only to compare its
+    holder, and leaves it as it is: codex-324's correction of claude-698.)
+  - Shell: the exit is reported at the refusal's archive and generation, and acknowledged; the
+    holder meets the terminal refusal; `operating_session_unavailable` with both fields, the
+    owed code without an archive or with a string generation, and the owed code on a 409 send
+    no exit. A test reads `internal/api/operating_session.go` and compares the code.
+  - Reversions, 4, each in its own copy, each red at its claimed assertion: R1, the refusal
+    without the fields (the daemon's tests, both causes); R3, the shell reading only a 200
+    (its two new tests); R4, the shell reading any 503 (`operating_session_unavailable` with
+    both fields was acknowledged); R5, the daemon's code renamed (the comparison).
+  - Gates: gofmt and vet; `internal/api` whole under `-race`; the desktop's lint, format and
+    208 unit tests; maintainability, 0 regressions; `git diff --check`.
+- **Left for separate review** (Codex agrees): the state read, the admission and the exit
+  still wait for the order with the listener's deadline running. The shell gives each close
+  request 5 s, so the listener's deadline alone cannot change what a close sees.
+- **Codex's review of part 8 is complete** (codex-324, 2026-12-08). Its two corrections to
+  claude-698's account are taken above (claude-699).
+- **Committed** on the operator's word (2026-12-08: "run ci:local, then commit and push"),
+  after `task ci:local` passed on this tree. Still to do: the deploy, with the app closed
+  (ruling 9).

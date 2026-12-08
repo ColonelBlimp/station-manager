@@ -34,15 +34,17 @@ func testServerWithMailer(t *testing.T, cfg types.SmtpConfig) *Server {
 // ---- mailer disabled ----
 
 func TestSessionEmail_MailerDisabled_Returns503(t *testing.T) {
-	// Default testServer constructs Server with a nil mailer →
-	// Enabled() returns false → 503 mailer_disabled.
-	srv := testServer(t)
+	eachEmailRoute(t, testSessionEmailMailerDisabledReturns503)
+}
+
+func testSessionEmailMailerDisabledReturns503(t *testing.T, route deliveryRoute) {
+	// The fixture app's server, like testServer, has a nil mailer →
+	// Enabled() returns false → 503 mailer_disabled, before the session is
+	// checked: "x" is no member of it.
+	f := newDeliveryFixture(t, appTestServer(t, nil, nil), route)
 
 	body := `{"to":"a@b","uuids":["x"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want 503", w.Code)
@@ -53,15 +55,17 @@ func TestSessionEmail_MailerDisabled_Returns503(t *testing.T) {
 }
 
 func TestSessionEmail_MailerConfiguredButDisabled_Returns503(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailMailerConfiguredButDisabledReturns503)
+}
+
+func testSessionEmailMailerConfiguredButDisabledReturns503(t *testing.T, route deliveryRoute) {
 	// Service constructed with a real mailer but Enabled=false → 503
 	// (distinct from the nil-Service path above which exercises the
 	// same response from a different code branch).
-	srv := testServerWithMailer(t, types.SmtpConfig{From: "f@x", Port: 587, TimeoutSec: 5})
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{From: "f@x", Port: 587, TimeoutSec: 5}), route)
 
 	body := `{"to":"a@b","uuids":["x"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want 503", w.Code)
@@ -71,12 +75,14 @@ func TestSessionEmail_MailerConfiguredButDisabled_Returns503(t *testing.T) {
 // ---- input validation ----
 
 func TestSessionEmail_MissingTo_Returns400(t *testing.T) {
-	srv := testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5})
+	eachEmailRoute(t, testSessionEmailMissingToReturns400)
+}
+
+func testSessionEmailMissingToReturns400(t *testing.T, route deliveryRoute) {
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5}), route)
 
 	body := `{"uuids":["x"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", w.Code)
@@ -87,12 +93,14 @@ func TestSessionEmail_MissingTo_Returns400(t *testing.T) {
 }
 
 func TestSessionEmail_MissingUuids_Returns400(t *testing.T) {
-	srv := testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5})
+	eachEmailRoute(t, testSessionEmailMissingUuidsReturns400)
+}
+
+func testSessionEmailMissingUuidsReturns400(t *testing.T, route deliveryRoute) {
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5}), route)
 
 	body := `{"to":"a@b"}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", w.Code)
@@ -103,12 +111,14 @@ func TestSessionEmail_MissingUuids_Returns400(t *testing.T) {
 }
 
 func TestSessionEmail_ToWithoutAt_Returns400(t *testing.T) {
-	srv := testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5})
+	eachEmailRoute(t, testSessionEmailToWithoutAtReturns400)
+}
+
+func testSessionEmailToWithoutAtReturns400(t *testing.T, route deliveryRoute) {
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5}), route)
 
 	body := `{"to":"not-an-email","uuids":["x"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", w.Code)
@@ -124,12 +134,15 @@ func TestSessionEmail_ToWithoutAt_Returns400(t *testing.T) {
 // compose/archive/send path. The body is a raw string literal so the \r\n stays
 // a JSON escape that decodes to actual control characters.
 func TestSessionEmail_HeaderInjectionRecipient_Returns400(t *testing.T) {
-	srv := testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5})
+	eachEmailRoute(t, testSessionEmailHeaderInjectionRecipientReturns400)
+}
+
+func testSessionEmailHeaderInjectionRecipientReturns400(t *testing.T, route deliveryRoute) {
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5}), route)
+	srv := f.srv
 
 	body := `{"to":"a@b\r\nBcc: x@y","uuids":["x"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400; body = %s", w.Code, w.Body.String())
@@ -146,12 +159,14 @@ func TestSessionEmail_HeaderInjectionRecipient_Returns400(t *testing.T) {
 // TestSessionEmail_MultipleRecipients_Returns400 covers review M1: a
 // comma-separated address list is not a single mailbox and is rejected.
 func TestSessionEmail_MultipleRecipients_Returns400(t *testing.T) {
-	srv := testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5})
+	eachEmailRoute(t, testSessionEmailMultipleRecipientsReturns400)
+}
+
+func testSessionEmailMultipleRecipientsReturns400(t *testing.T, route deliveryRoute) {
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5}), route)
 
 	body := `{"to":"a@b.com, c@d.com","uuids":["x"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_field_value") {
 		t.Errorf("status = %d body = %s, want 400 invalid_field_value", w.Code, w.Body.String())
@@ -162,20 +177,21 @@ func TestSessionEmail_MultipleRecipients_Returns400(t *testing.T) {
 // address ("Name" <addr>) is a valid single mailbox — it's accepted and
 // normalized to the bare address, so the full send path succeeds (200).
 func TestSessionEmail_DisplayNameRecipient_Sends(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailDisplayNameRecipientSends)
+}
+
+func testSessionEmailDisplayNameRecipientSends(t *testing.T, route deliveryRoute) {
 	fake := newAPISmtpFake(t)
 	defer fake.close()
 	host, port := fake.hostPort()
 
-	srv := testServerWithMailer(t, types.SmtpConfig{
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
 		Enabled: true, Host: host, Port: port, From: "f@x", StartTLS: false, TimeoutSec: 5,
-	})
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	uuid := submitTestQsoUUID(t, srv, lbID)
+	}), route)
+	_, uuid := f.contact(testQsoADIF)
 
 	body := `{"to":"\"QSL Manager\" <manager@example.com>","uuids":["` + uuid + `"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", w.Code, w.Body.String())
@@ -186,20 +202,22 @@ func TestSessionEmail_DisplayNameRecipient_Sends(t *testing.T) {
 // deduplicated, so the QSO appears once in the ADIF attachment and once in the
 // emitted list — not twice.
 func TestSessionEmail_DuplicateUuids_EmitsOnce(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailDuplicateUuidsEmitsOnce)
+}
+
+func testSessionEmailDuplicateUuidsEmitsOnce(t *testing.T, route deliveryRoute) {
 	fake := newAPISmtpFake(t)
 	defer fake.close()
 	host, port := fake.hostPort()
 
-	srv := testServerWithMailer(t, types.SmtpConfig{
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
 		Enabled: true, Host: host, Port: port, From: "f@x", StartTLS: false, TimeoutSec: 5,
-	})
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	uuid := submitTestQsoUUID(t, srv, lbID)
+	}), route)
+	srv := f.srv
+	_, uuid := f.contact(testQsoADIF)
 
 	body := `{"to":"manager@example.com","uuids":["` + uuid + `","` + uuid + `"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", w.Code, w.Body.String())
@@ -227,11 +245,13 @@ func TestSessionEmail_DuplicateUuids_EmitsOnce(t *testing.T) {
 }
 
 func TestSessionEmail_MalformedJson_Returns400(t *testing.T) {
-	srv := testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5})
+	eachEmailRoute(t, testSessionEmailMalformedJsonReturns400)
+}
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(`{not-json`))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+func testSessionEmailMalformedJsonReturns400(t *testing.T, route deliveryRoute) {
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5}), route)
+
+	w := f.post(`{not-json`)
 
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", w.Code)
@@ -243,14 +263,17 @@ func TestSessionEmail_MalformedJson_Returns400(t *testing.T) {
 
 // TestSessionEmail_NoQsosFound_Returns400 covers the case where every
 // supplied UUID fails to resolve (e.g. the rows were soft-deleted since
-// the SPA snapshotted the session). No mail is sent.
+// the SPA snapshotted the session). No mail is sent. On the Session's route
+// the row is a member deleted since; on the Logbook's, a UUID never stored.
 func TestSessionEmail_NoQsosFound_Returns400(t *testing.T) {
-	srv := testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5})
+	eachEmailRoute(t, testSessionEmailNoQsosFoundReturns400)
+}
 
-	body := `{"to":"a@b","uuids":["nonexistent-uuid"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+func testSessionEmailNoQsosFoundReturns400(t *testing.T, route deliveryRoute) {
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{Enabled: true, Host: "x", Port: 25, From: "f@x", TimeoutSec: 5}), route)
+
+	body := `{"to":"a@b","uuids":["` + f.missing() + `"]}`
+	w := f.post(body)
 
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400; body = %s", w.Code, w.Body.String())
@@ -263,24 +286,26 @@ func TestSessionEmail_NoQsosFound_Returns400(t *testing.T) {
 // ---- transport failure path ----
 
 func TestSessionEmail_SmtpDialFailure_Returns502(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailSmtpDialFailureReturns502)
+}
+
+func testSessionEmailSmtpDialFailureReturns502(t *testing.T, route deliveryRoute) {
 	// Point at a closed port — Dial will fail, handler routes the
 	// transport error to 502 smtp_failure. A real QSO is logged first
 	// so the handler gets past the fetch + ADIF-compose stages and
 	// actually attempts the send.
-	srv := testServerWithMailer(t, types.SmtpConfig{
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
 		Enabled:    true,
 		Host:       "127.0.0.1",
 		Port:       1, // privileged + nothing listening
 		From:       "f@x",
 		TimeoutSec: 1,
-	})
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	uuid := submitTestQsoUUID(t, srv, lbID)
+	}), route)
+	srv := f.srv
+	_, uuid := f.contact(testQsoADIF)
 
 	body := `{"to":"a@b","uuids":["` + uuid + `"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502; body = %s", w.Code, w.Body.String())
@@ -304,25 +329,27 @@ func TestSessionEmail_SmtpDialFailure_Returns502(t *testing.T) {
 // feature: a successful send marks each emailed QSO with the durable
 // "forwarded by email" ADIF fields, which a subsequent fetch surfaces.
 func TestSessionEmail_Success_SendsAndStamps(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailSuccessSendsAndStamps)
+}
+
+func testSessionEmailSuccessSendsAndStamps(t *testing.T, route deliveryRoute) {
 	fake := newAPISmtpFake(t)
 	defer fake.close()
 	host, port := fake.hostPort()
 
-	srv := testServerWithMailer(t, types.SmtpConfig{
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
 		Enabled:    true,
 		Host:       host,
 		Port:       port,
 		From:       "f@x",
 		StartTLS:   false,
 		TimeoutSec: 5,
-	})
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	uuid := submitTestQsoUUID(t, srv, lbID)
+	}), route)
+	srv := f.srv
+	_, uuid := f.contact(testQsoADIF)
 
 	body := `{"to":"manager@example.com","uuids":["` + uuid + `"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", w.Code, w.Body.String())
@@ -342,7 +369,7 @@ func TestSessionEmail_Success_SendsAndStamps(t *testing.T) {
 	}
 
 	// The QSO row now carries the durable forwarded-by-email stamp.
-	stored, err := srv.db.FetchQsoByUUIDWithContext(req.Context(), uuid)
+	stored, err := srv.db.FetchQsoByUUIDWithContext(context.Background(), uuid)
 	if err != nil {
 		t.Fatalf("refetch qso: %v", err)
 	}
@@ -394,20 +421,22 @@ func TestSessionEmail_ComposedAdifHasHeaderBeforeRecords(t *testing.T) {
 // header + remote callsign (i.e. it's the same well-formed ADIF that
 // was emailed).
 func TestSessionEmail_ArchivesLocalAdifCopy(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailArchivesLocalAdifCopy)
+}
+
+func testSessionEmailArchivesLocalAdifCopy(t *testing.T, route deliveryRoute) {
 	fake := newAPISmtpFake(t)
 	defer fake.close()
 	host, port := fake.hostPort()
 
-	srv := testServerWithMailer(t, types.SmtpConfig{
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
 		Enabled: true, Host: host, Port: port, From: "f@x", StartTLS: false, TimeoutSec: 5,
-	})
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	uuid := submitTestQsoUUID(t, srv, lbID)
+	}), route)
+	srv := f.srv
+	_, uuid := f.contact(testQsoADIF)
 
 	body := `{"to":"manager@example.com","uuids":["` + uuid + `"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(body)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d; body = %s", w.Code, w.Body.String())
 	}
@@ -567,34 +596,25 @@ func decodeAdifAttachment(t *testing.T, mimeBody string) string {
 // attachment is on the wire, edits one QSO and deletes another, then releases the
 // send and asserts the stamp/response describe only what was actually sent.
 func TestSessionEmail_StampsOnlyComposedRevision(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailStampsOnlyComposedRevision)
+}
+
+func testSessionEmailStampsOnlyComposedRevision(t *testing.T, route deliveryRoute) {
 	fake := newAPISmtpFake(t)
 	defer fake.close()
 	fake.paused = make(chan struct{}, 1)
 	fake.release = make(chan struct{})
 	host, port := fake.hostPort()
 
-	srv := testServerWithMailer(t, types.SmtpConfig{
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
 		Enabled: true, Host: host, Port: port, From: "f@x", StartTLS: false, TimeoutSec: 5,
-	})
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
+	}), route)
+	srv := f.srv
 
 	// Three DISTINCT QSOs (unique 5-char callsigns so nothing dedupes).
-	submitDistinct := func(call string) string {
-		t.Helper()
-		rec := strings.Replace(testQsoADIF, "M0CMC", call, 1)
-		w := submitQso(t, srv, lbID, rec, false)
-		if w.Code != http.StatusCreated {
-			t.Fatalf("submit %s: status = %d; body = %s", call, w.Code, w.Body.String())
-		}
-		var res qsoservice.SubmitResult
-		if err := unmarshalJSON(w.Body.String(), &res); err != nil {
-			t.Fatalf("decode submit %s: %v", call, err)
-		}
-		return res.UUID
-	}
-	uuidA := submitDistinct("M0CMA")
-	uuidB := submitDistinct("M0CMB")
-	uuidC := submitDistinct("M0CMC")
+	_, uuidA := f.contact(distinct("M0CMA"))
+	_, uuidB := f.contact(distinct("M0CMB"))
+	_, uuidC := f.contact(distinct("M0CMC"))
 
 	// A carries a DISTINCT composed comment; the sent attachment must reflect THIS
 	// value, and the post-compose edit's value must never appear in it.
@@ -603,13 +623,11 @@ func TestSessionEmail_StampsOnlyComposedRevision(t *testing.T) {
 	}
 
 	body := `{"to":"manager@example.com","uuids":["` + uuidA + `","` + uuidB + `","` + uuidC + `"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-
+	var w *httptest.ResponseRecorder
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		srv.handleSessionEmail(w, req)
+		w = f.post(body)
 	}()
 
 	// Wait until the attachment is composed and received (send in flight).
@@ -663,7 +681,7 @@ func TestSessionEmail_StampsOnlyComposedRevision(t *testing.T) {
 	}
 
 	// A's row is NOT stamped, so the corrected QSO stays re-sendable.
-	a, err := srv.db.FetchQsoByUUIDWithContext(req.Context(), uuidA)
+	a, err := srv.db.FetchQsoByUUIDWithContext(context.Background(), uuidA)
 	if err != nil {
 		t.Fatalf("fetch A: %v", err)
 	}
@@ -671,7 +689,7 @@ func TestSessionEmail_StampsOnlyComposedRevision(t *testing.T) {
 		t.Errorf("A stamped forwarded-by-email though a newer revision was current — blocks the re-send")
 	}
 	// The unchanged C IS stamped (positive control).
-	c, err := srv.db.FetchQsoByUUIDWithContext(req.Context(), uuidC)
+	c, err := srv.db.FetchQsoByUUIDWithContext(context.Background(), uuidC)
 	if err != nil {
 		t.Fatalf("fetch C: %v", err)
 	}

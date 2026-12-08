@@ -8,9 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ColonelBlimp/station-manager/internal/qsoservice"
 	"github.com/ColonelBlimp/station-manager/internal/types"
-	"github.com/ColonelBlimp/station-manager/internal/utils"
 )
 
 // Session exports and emails report exactly what they delivered (ADR 0095;
@@ -20,19 +18,6 @@ import (
 // was requested (distinct UUIDs), delivered and omitted; all-missing stays
 // no_qsos with no file, backup or mail. Covered independently of any archive
 // switch: a row can stop resolving for other reasons too.
-
-func submitDistinctQso(t *testing.T, srv *Server, lbID int64, call string) string {
-	t.Helper()
-	w := submitQso(t, srv, lbID, strings.Replace(testQsoADIF, "M0CMC", call, 1), false)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("submit %s: status = %d; body = %s", call, w.Code, w.Body.String())
-	}
-	var res qsoservice.SubmitResult
-	if err := unmarshalJSON(w.Body.String(), &res); err != nil || res.UUID == "" {
-		t.Fatalf("decode submit %s: %v (%s)", call, err, w.Body.String())
-	}
-	return res.UUID
-}
 
 func uuidsBody(uuids ...string) string {
 	return `["` + strings.Join(uuids, `","`) + `"]`
@@ -56,30 +41,32 @@ func wantExportCounts(t *testing.T, w *httptest.ResponseRecorder, requested, exp
 	}
 }
 
+// On the Session's export a row that cannot be found is a member deleted since
+// the page read it (deliveryFixture.missing).
 func TestSessionExport_CountsWhatTheFileHolds(t *testing.T) {
-	srv := testServer(t)
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	a := submitDistinctQso(t, srv, lbID, "M0CMA")
-	b := submitDistinctQso(t, srv, lbID, "M0CMB")
-	missing := utils.NewUUIDv7()
+	f := newExportFixture(t)
+	_, a := f.contact(distinct("M0CMA"))
+	_, b := f.contact(distinct("M0CMB"))
+	missing := f.missing()
 
 	t.Run("complete", func(t *testing.T) {
-		wantExportCounts(t, postExport(t, srv, `{"uuids":`+uuidsBody(a, b)+`}`), "2", "2", "0")
+		wantExportCounts(t, f.post(`{"uuids":`+uuidsBody(a, b)+`}`), "2", "2", "0")
 	})
 	t.Run("partial: a row that cannot be found is counted, not hidden", func(t *testing.T) {
-		wantExportCounts(t, postExport(t, srv, `{"uuids":`+uuidsBody(a, missing, b)+`}`), "3", "2", "1")
+		wantExportCounts(t, f.post(`{"uuids":`+uuidsBody(a, missing, b)+`}`), "3", "2", "1")
 	})
 	t.Run("duplicates count once", func(t *testing.T) {
-		wantExportCounts(t, postExport(t, srv, `{"uuids":`+uuidsBody(a, a, b)+`}`), "2", "2", "0")
+		wantExportCounts(t, f.post(`{"uuids":`+uuidsBody(a, a, b)+`}`), "2", "2", "0")
 	})
 	t.Run("a duplicated missing row is one omission", func(t *testing.T) {
-		wantExportCounts(t, postExport(t, srv, `{"uuids":`+uuidsBody(a, missing, missing)+`}`), "2", "1", "1")
+		wantExportCounts(t, f.post(`{"uuids":`+uuidsBody(a, missing, missing)+`}`), "2", "1", "1")
 	})
 }
 
 func TestSessionExport_AllMissingWritesNoBackup(t *testing.T) {
-	srv := testServer(t)
-	w := postExport(t, srv, `{"uuids":`+uuidsBody(utils.NewUUIDv7(), utils.NewUUIDv7())+`}`)
+	f := newExportFixture(t)
+	srv := f.srv
+	w := f.post(`{"uuids":` + uuidsBody(f.missing(), f.missing()) + `}`)
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "no_qsos") {
 		t.Fatalf("status = %d %s, want 400 no_qsos", w.Code, w.Body.String())
 	}
@@ -92,21 +79,21 @@ func TestSessionExport_AllMissingWritesNoBackup(t *testing.T) {
 }
 
 func TestSessionEmail_ReportsSentAndOmitted(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailReportsSentAndOmitted)
+}
+
+func testSessionEmailReportsSentAndOmitted(t *testing.T, route deliveryRoute) {
 	fake := newAPISmtpFake(t)
 	defer fake.close()
 	host, port := fake.hostPort()
-	srv := testServerWithMailer(t, types.SmtpConfig{
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
 		Enabled: true, Host: host, Port: port, From: "f@x", TimeoutSec: 5,
-	})
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	a := submitDistinctQso(t, srv, lbID, "M0CMA")
-	b := submitDistinctQso(t, srv, lbID, "M0CMB")
-	missing := utils.NewUUIDv7()
+	}), route)
+	_, a := f.contact(distinct("M0CMA"))
+	_, b := f.contact(distinct("M0CMB"))
+	missing := f.missing()
 
-	body := `{"to":"manager@example.com","uuids":` + uuidsBody(missing, a, missing, b) + `}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	w := f.post(`{"to":"manager@example.com","uuids":` + uuidsBody(missing, a, missing, b) + `}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", w.Code, w.Body.String())
 	}
@@ -133,18 +120,18 @@ func TestSessionEmail_ReportsSentAndOmitted(t *testing.T) {
 // A complete send still reports empty (never null) lists, so a client's exact
 // partition check has arrays to compare.
 func TestSessionEmail_CompleteSendHasEmptyOmitted(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailCompleteSendHasEmptyOmitted)
+}
+
+func testSessionEmailCompleteSendHasEmptyOmitted(t *testing.T, route deliveryRoute) {
 	fake := newAPISmtpFake(t)
 	defer fake.close()
 	host, port := fake.hostPort()
-	srv := testServerWithMailer(t, types.SmtpConfig{
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
 		Enabled: true, Host: host, Port: port, From: "f@x", TimeoutSec: 5,
-	})
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	a := submitDistinctQso(t, srv, lbID, "M0CMA")
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email",
-		strings.NewReader(`{"to":"manager@example.com","uuids":`+uuidsBody(a)+`}`))
-	w := httptest.NewRecorder()
-	srv.handleSessionEmail(w, req)
+	}), route)
+	_, a := f.contact(distinct("M0CMA"))
+	w := f.post(`{"to":"manager@example.com","uuids":` + uuidsBody(a) + `}`)
 	if !strings.Contains(w.Body.String(), `"omitted":[]`) || !strings.Contains(w.Body.String(), `"sent":["`+a+`"]`) {
 		t.Fatalf("body = %s, want sent [%s] and an empty omitted array", w.Body.String(), a)
 	}
@@ -156,25 +143,27 @@ func TestSessionEmail_CompleteSendHasEmptyOmitted(t *testing.T) {
 // database is closed while the fake SMTP server holds the send open, so the
 // compose succeeded and only the stamp can fail.
 func TestSessionEmail_StampFailureAfterSendStillAccountsExactly(t *testing.T) {
+	eachEmailRoute(t, testSessionEmailStampFailureAfterSendStillAccountsExactly)
+}
+
+func testSessionEmailStampFailureAfterSendStillAccountsExactly(t *testing.T, route deliveryRoute) {
 	fake := newAPISmtpFake(t)
 	defer fake.close()
 	fake.paused = make(chan struct{}, 1)
 	fake.release = make(chan struct{})
 	host, port := fake.hostPort()
-	srv := testServerWithMailer(t, types.SmtpConfig{
+	f := newDeliveryFixture(t, testServerWithMailer(t, types.SmtpConfig{
 		Enabled: true, Host: host, Port: port, From: "f@x", TimeoutSec: 5,
-	})
-	lbID := createTestLogbook(t, srv, "My Log", "G4ABC")
-	a := submitDistinctQso(t, srv, lbID, "M0CMA")
-	missing := utils.NewUUIDv7()
+	}), route)
+	srv := f.srv
+	_, a := f.contact(distinct("M0CMA"))
+	missing := f.missing()
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/session/email",
-		strings.NewReader(`{"to":"manager@example.com","uuids":`+uuidsBody(a, missing)+`}`))
-	w := httptest.NewRecorder()
+	var w *httptest.ResponseRecorder
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		srv.handleSessionEmail(w, req)
+		w = f.post(`{"to":"manager@example.com","uuids":` + uuidsBody(a, missing) + `}`)
 	}()
 	select {
 	case <-fake.paused:

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/ColonelBlimp/station-manager/internal/api/httpkit"
 	"github.com/ColonelBlimp/station-manager/internal/database/sqlite"
 	"github.com/ColonelBlimp/station-manager/internal/errors"
 	"github.com/ColonelBlimp/station-manager/internal/events"
@@ -29,6 +30,11 @@ import (
 // operatingSessionUnavailable is the code for a session record that could not
 // be read or written. The app treats it as the daemon not being ready.
 const operatingSessionUnavailable = "operating_session_unavailable"
+
+// operatingSessionCloseOwed is the state read's refusal of an open session the
+// start owed a close and could not make it. The record was read: the answer
+// names its archive and generation, for the shell's exit report (codex-323).
+const operatingSessionCloseOwed = "operating_session_close_owed"
 
 // The states the read route names.
 const (
@@ -165,6 +171,7 @@ func (s *Server) registerOperatingSession(apiMux *routeMux) {
 	apiMux.HandleFunc("GET /v1/operating-session", s.handleOperatingSessionRead)
 	s.registerOperatingSessionReads(apiMux)
 	s.registerOperatingSessionControls(apiMux)
+	s.registerSessionDelivery(apiMux)
 }
 
 type operatingSessionResponse struct {
@@ -200,6 +207,7 @@ func (s *Server) handleOperatingSessionRead(w http.ResponseWriter, r *http.Reque
 		st   sqlite.OperatingSessionState
 		resp operatingSessionResponse
 		err  error
+		owed bool
 	)
 	answered := s.admission.observeUnlessGone(r.Context(), func(current string) {
 		if st, err = s.db.OperatingSessionStateWithContext(r.Context(), caller); err != nil {
@@ -209,6 +217,7 @@ func (s *Server) handleOperatingSessionRead(w http.ResponseWriter, r *http.Reque
 			s.sessionReadGap()
 		}
 		resp = s.sessionResponse(st, caller, current, s.admission.closing)
+		owed = st.CloseOwed && !s.admission.closing
 	})
 	if !answered {
 		// The caller went away while the read waited for the admission's order:
@@ -222,7 +231,43 @@ func (s *Server) handleOperatingSessionRead(w http.ResponseWriter, r *http.Reque
 			"the operating session could not be read", op)
 		return
 	}
+	if owed {
+		// The start's own test owed the open session a close, by an arrival or a
+		// later default, and could not make it (cmd/smd startOperatingSession
+		// logs why). It is shown to nobody, its holder included, as the
+		// Session's email and export serve it to nobody (sessionDeliverable),
+		// until a transaction makes the close: the admission that follows does
+		// (codex-322). An archive switch's closing phase is named first.
+		//
+		// The record WAS read, and the refusal names the archive and generation,
+		// and nothing of the session: the shell reports its exit at them
+		// (desktop/src/closing.mjs, reportExit), and the exit decides for itself
+		// (exitOperatingSession; codex-323).
+		s.writeCloseOwed(w, op, resp)
+		return
+	}
 	s.writeJSON(w, http.StatusOK, resp)
+}
+
+// operatingSessionCloseOwedResponse is the error envelope with the archive and
+// generation the state read read beside it.
+type operatingSessionCloseOwedResponse struct {
+	Code       string    `json:"code"`
+	Message    string    `json:"message"`
+	Op         errors.Op `json:"op"`
+	ArchiveID  string    `json:"archive_id"`
+	Generation int64     `json:"generation"`
+}
+
+func (s *Server) writeCloseOwed(w http.ResponseWriter, op errors.Op, read operatingSessionResponse) {
+	const message = "the open session is owed a close that has not yet been made"
+	if n, ok := w.(httpkit.ErrorNoter); ok {
+		n.NoteError(operatingSessionCloseOwed, message, string(op))
+	}
+	s.writeJSON(w, http.StatusServiceUnavailable, operatingSessionCloseOwedResponse{
+		Code: operatingSessionCloseOwed, Message: message, Op: op,
+		ArchiveID: read.ArchiveID, Generation: read.Generation,
+	})
 }
 
 // sessionResponse names the state FOR THE CALLER (W-0029 part 2, D1): a session

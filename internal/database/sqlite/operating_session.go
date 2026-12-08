@@ -97,6 +97,11 @@ type OperatingSessionState struct {
 	// transaction advanced the generation: session state changed, by the
 	// control or by the default-epoch test before it. A read leaves it false.
 	Advanced bool
+	// CloseOwed is whether the start's tests would close Open: an arrival is
+	// owed, or it is of an earlier default. A start whose own test could not
+	// write leaves it open until an admission closes it (codex-322; the
+	// selection's own, SessionSelection.CloseOwed, is the same test).
+	CloseOwed bool
 }
 
 // takeSessionWriterPosition is (*sessionTx).takeWriterPosition, as a variable
@@ -219,7 +224,7 @@ func (c *sessionTx) start() (sessionHead, *OperatingSession, error) {
 	if err != nil {
 		return h, nil, err
 	}
-	if c.served != nil && *c.served != h.arrived {
+	if c.arrivalOwed(h) {
 		if err := c.one(`UPDATE archive_metadata SET arrived_activation = ? WHERE singleton = 1`, *c.served); err != nil {
 			return h, nil, err
 		}
@@ -231,10 +236,22 @@ func (c *sessionTx) start() (sessionHead, *OperatingSession, error) {
 			o = nil
 		}
 	}
-	if o == nil || o.DefaultEpoch == h.epoch {
+	if o == nil || !c.closeOwed(h, o) { // the arrival is no longer owed: only the default's test is left
 		return h, o, nil
 	}
 	return h, nil, c.close(o, SessionClosedByDefault, true)
+}
+
+// arrivalOwed is start's arrival test: the file has not been arrived at under
+// the activation this process serves it under.
+func (c *sessionTx) arrivalOwed(h sessionHead) bool {
+	return c.served != nil && *c.served != h.arrived
+}
+
+// closeOwed is whether start would close o, which is open: an arrival is owed,
+// or o is of an earlier default. It reads and changes nothing.
+func (c *sessionTx) closeOwed(h sessionHead, o *OperatingSession) bool {
+	return c.arrivalOwed(h) || o.DefaultEpoch != h.epoch
 }
 
 // stale is the stale check of a control (ADR 0100 §5), made after start. A
@@ -346,6 +363,7 @@ func (c *sessionTx) state(lifetime string) (OperatingSessionState, error) {
 		return OperatingSessionState{}, err
 	}
 	if st.Open != nil {
+		st.CloseOwed = c.closeOwed(h, st.Open)
 		// In this transaction, so of the same snapshot as the session it
 		// describes. A count that cannot be read fails the state: it is never
 		// given as 0.
@@ -360,9 +378,9 @@ func (c *sessionTx) state(lifetime string) (OperatingSessionState, error) {
 }
 
 // OperatingSessionStateWithContext reads the archive's session state in one
-// snapshot: the generation, the default epoch, the open session if any, and
-// whether the named lifetime's exit is recorded. A file with no archive
-// identity is errors.ErrNotFound.
+// snapshot: the generation, the default epoch, the open session if any and
+// whether a close is owed to it, and whether the named lifetime's exit is
+// recorded. A file with no archive identity is errors.ErrNotFound.
 func (s *Service) OperatingSessionStateWithContext(ctx context.Context, lifetime string) (OperatingSessionState, error) {
 	const op errors.Op = "sqlite.Service.OperatingSessionStateWithContext"
 	if err := checkService(op, s); err != nil {
@@ -379,7 +397,7 @@ func (s *Service) OperatingSessionStateWithContext(ctx context.Context, lifetime
 		return OperatingSessionState{}, errors.New(op).WithErr(err).WithMsg("begin")
 	}
 	defer func() { _ = tx.Rollback() }()
-	st, err := (&sessionTx{ctx: ctx, tx: tx}).state(lifetime)
+	st, err := (&sessionTx{ctx: ctx, tx: tx, served: s.servedActivation.Load()}).state(lifetime)
 	if err != nil {
 		return OperatingSessionState{}, errors.New(op).WithErr(err).WithMsg("read the operating session state")
 	}

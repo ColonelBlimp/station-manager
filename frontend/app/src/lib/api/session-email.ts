@@ -1,5 +1,10 @@
 /*
-    Thin daemon-side wrapper for `POST /v1/session/email`. Returns a
+    Thin daemon-side wrappers for the two email routes: `POST /v1/session/email`,
+    the Logbook's email of selected contacts (sendSessionEmail), and
+    `POST /v1/operating-session/email`, the Session's own (sendOperatingSessionEmail;
+    W-0029 part 8). The second names the open session, and the daemon refuses the
+    whole of it when that session is not the one open for this app or a contact
+    is not its member (session_changed). Otherwise both answer alike. Returns a
     discriminated union so the SessionPanel can branch on outcome
     without parsing HTTP / JSON envelopes inline. Same shape conventions
     as `lib/api/qso.ts` and `lib/api/config.ts` for consistency.
@@ -9,7 +14,8 @@
                      emailed: string[], date: string }
       - 400      → { code: "missing_required_field" | "invalid_field_value" |
                      "invalid_json" | "no_qsos", message, op? }
-      - 503      → { code: "mailer_disabled", message, op? }
+      - 503      → { code: "mailer_disabled", message, op? }; the daemon's
+                   other 503s (server_busy, shutting_down) are 5xx other
       - 502      → { code: "smtp_failure",   message, op? }
       - 5xx other → { code, message, op? }
 
@@ -37,7 +43,8 @@
                              SMTP server. SPA toasts a generic "send
                              failed; check daemon logs" — the cause is in
                              the daemon log, not on the wire.
-      - 'server'           — 5xx other than 502; daemon-internal failure.
+      - 'server'           — 5xx other than 502 and mailer_disabled;
+                             daemon-internal failure, or not now.
       - 'aborted'          — caller cancelled via AbortSignal before a response.
       - 'network'          — fetch threw before a Response (daemon
                              unreachable).
@@ -45,6 +52,7 @@
 
 import { EMAIL_TIMEOUT_MS, isPlainObject, readJsonBody } from './_helpers';
 import { guardedFetch } from './archive-guard';
+import { sessionChanged, type SessionChanged } from './operating-session';
 import type { EmailLists } from '../operate/sessionAccounting';
 
 export interface SessionEmailRequest {
@@ -73,10 +81,21 @@ export type SessionEmailOutcome =
      *  failure keeps its existing cautious wording. */
     | { kind: 'network'; message: string; timedOut?: boolean };
 
+/** The Session's email answers as the Logbook's does, or is refused. */
+export type OperatingSessionEmailOutcome = SessionEmailOutcome | SessionChanged;
+
 interface DaemonError {
     code: string;
     message: string;
     op?: string;
+}
+
+// An email the daemon did not send, with what it said.
+interface Refused {
+    kind: 'refused';
+    status: number;
+    code: string;
+    message: string;
 }
 
 function stringList(v: unknown): string[] | null {
@@ -105,16 +124,38 @@ function sentOutcome(body: unknown): SessionEmailOutcome {
     return { kind: 'sent', emailed, date, lists };
 }
 
+/** The Logbook's email of selected contacts. It names no session. */
 export async function sendSessionEmail(
     req: SessionEmailRequest,
     signal?: AbortSignal
 ): Promise<SessionEmailOutcome> {
+    const out = await postEmail('/v1/session/email', req, signal);
+    return out.kind === 'refused' ? refusedOutcome(out) : out;
+}
+
+/** The Session's email of contacts of the open session, which it names. */
+export async function sendOperatingSessionEmail(
+    sessionId: string,
+    req: SessionEmailRequest,
+    signal?: AbortSignal
+): Promise<OperatingSessionEmailOutcome> {
+    const body = { ...req, operating_session_id: sessionId };
+    const out = await postEmail('/v1/operating-session/email', body, signal);
+    if (out.kind !== 'refused') return out;
+    return sessionChanged(out.status, out.code, out.message) ?? refusedOutcome(out);
+}
+
+async function postEmail(
+    path: string,
+    body: object,
+    signal: AbortSignal | undefined
+): Promise<SessionEmailOutcome | Refused> {
     const fetched = await guardedFetch(
-        '/v1/session/email',
+        path,
         {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(req),
+            body: JSON.stringify(body),
             signal,
         },
         // Email is a slow external write (daemon SMTP allows 30 s) with real
@@ -134,18 +175,23 @@ export async function sendSessionEmail(
     // Body may not parse if the daemon emits an unexpected payload.
     // Treat an unparseable body as a synthesised error envelope — the
     // caller has nothing actionable to do with a JSON parse exception.
-    const body = await readJsonBody(response);
-    const err = isPlainObject(body) ? (body as unknown as DaemonError) : null;
+    const parsed = await readJsonBody(response);
+    const err = isPlainObject(parsed) ? (parsed as unknown as DaemonError) : null;
     const code = err?.code ?? 'unknown_error';
     const message = err?.message ?? `HTTP ${response.status}`;
+    return { kind: 'refused', status: response.status, code, message };
+}
 
-    if (response.status === 503) {
+function refusedOutcome({ status, code, message }: Refused): SessionEmailOutcome {
+    // Only this code says email is not set up: the daemon also answers 503
+    // when it is busy or shutting down (codex-321).
+    if (status === 503 && code === 'mailer_disabled') {
         return { kind: 'mailer_disabled', message };
     }
-    if (response.status === 502) {
+    if (status === 502) {
         return { kind: 'smtp_failure', message };
     }
-    if (response.status >= 500) {
+    if (status >= 500) {
         return { kind: 'server', code, message };
     }
     return { kind: 'invalid', code, message };
