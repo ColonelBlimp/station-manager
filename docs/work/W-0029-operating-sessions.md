@@ -8375,7 +8375,9 @@ nothing of any contact was read. Times are CAT, the log's own.
 closed (ruling 9); the log answers it.** The previous build (`2.0.0-alpha.5-351-gadcc553a`)
 had started at 06:28:34, after stopping at 18:54:57 the evening before. From then until its
 stop for the install at 06:42:06 no request reached it, and no subscriber was connected
-when it stopped. So the app was not open for the install.
+when it stopped. So no app was connected for the install. *Corrected 2026-12-09
+(codex-331):* this said the app was not open; the log shows only that none was connected.
+See the same correction under *Part 8 at the station: what the daemon's log shows*.
 
 **The new daemon's start.** `2.0.0-alpha.5-360-g0eabd17e` started at 06:42:15: the
 migrations made no change, the schema was verified, and both listeners were up at
@@ -8945,7 +8947,17 @@ nothing of any contact was read. Times are CAT, the log's own. The log's last li
 closed (ruling 9); the log answers it. The previous build (`2.0.0-alpha.5-360-g0eabd17e`)
 had started at 07:22:02, after stopping at 16:46:39 the day before. From then until its
 stop for the install at 08:08:55, no request reached it and no subscriber connected. So
-the app was not open for the install.
+no app was connected to the daemon for the install.
+
+*Corrected 2026-12-09 (codex-331).* This said the app was not open, which the log cannot
+show. The access log records every request, refused ones included, since `logRequests`
+wraps the credential check (`internal/api/server.go:295`). An open page retries its streams
+every second (`SOCKET_RETRY_MS`, `frontend/app/src/lib/api/socket-reviving.ts:43`). So an
+app open in its ordinary state would have been seen. An open app that sends nothing is still
+possible: one left on the retired page (`desktop/src/waiting.mjs:204`), on the page of a
+malformed option, or on the waiting page of a failed discovery (`desktop/src/daemon.mjs`).
+No process check was made before the install. Whether the app was closed is unverified
+unless the operator confirms it.
 
 **The new daemon's start.** `2.0.0-alpha.5-366-g8e3c24c4` started at 08:09:05. The
 migrations made no change, both schemas were verified, and both listeners were up at
