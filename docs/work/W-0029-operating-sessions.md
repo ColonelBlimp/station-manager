@@ -441,6 +441,10 @@ switching its behaviour on are separate, and the second is stated for each.**
   | Map | the last hours of the logbook | unchanged | part 7 |
 
   No reader depends on a list that has been retired.
+
+  **Amended 2026-12-09** (the operator, part 9's question 1: "1 & 3 accepted"): part 9 does
+  not retire `sm.ft8.engaged`. Band activity's same-session check keeps the daemon's members
+  and that set. See *Part 9: the questions ruled*.
 - **An upgrade scenario, for the tests of parts 5 and 6:** an app left running across the
   install, with a contact logged, closed normally by the old code and by a kill. Both are an
   exit the daemon did not acknowledge, so the next start asks once. That is the designed
@@ -8971,3 +8975,214 @@ plain http).
 clean, admits the app, serves its reads, and takes a confirmed exit. Not seen: everything
 in the section above's list. The Export dialog was not opened to Download or Send, and the
 Logbook's email was not used.
+
+### Part 9: acceptance criteria, the FT8 repeat hold after Ignore (2026-12-09; a draft for review; nothing built)
+
+On the operator's word ("draft part 9's acceptance criteria"). What is already ruled, and is
+not reopened here:
+- ADR 0100 §7, *FT8 repeat hold after Ignore*: the daemon decides from the current session
+  whether the held station has a qualifying QSO (O4, ruled 2026-11-07). The first hold is
+  unchanged. Ignore names the run and the hold. A bypass is rechecked when it is used. A
+  failed recheck leaves the bypass usable. With no session open, the bypass is granted (O5).
+- Inbox item 2, the operator's rulings of 2026-11-06:
+  - the hold shows no date, and its words must not suggest "this session";
+  - an Ignored repeat with no QSO in the Session panel's session is **answered directly,
+    without a hold**;
+  - this is a scoped exception to the 2026-09-13 ruling "never auto-skip and never
+    auto-answer it", and it does not extend to the first hold.
+
+**What is there now** (read in the tree, 2026-12-09).
+1. **Where a run holds.** A run holds only where it selects its own answerer
+   (`pickAnswererLocked`, `internal/ft8/caller_sequencer.go:652`): a Call-CQ run in an auto
+   mode, the re-pick after a contact, and an auto-work run (`work_sequencer.go:614`). It
+   asks, for each candidate, whether the call was worked before in the run's logbook, on the
+   same band and ADIF mode and submode (`internal/ft8/repeathold.go:70`, the read injected
+   at `cmd/smd/lifecycle_adapters.go:689`). If so, the station is held: it is named in
+   `held` on the `ft8-qso` frame and not answered, and the run carries on. There is one hold
+   at a time. An operator_pick list is never held (`collectAnswerersLocked`, `:584`).
+2. **Ignore is `POST /v1/ft8/qso/next`,** and the page sends `{}`, which names nothing
+   (`internal/api/server.go:545`, `handler_ft8_qso.go:626`; `ft8qso.ts:245`;
+   `Ft8Operate.svelte:293`, `:429`; corrected by codex-325). While a hold stands, Next
+   declines the held station for the rest of the run (`sequencer.go:1215`,
+   `repeathold.go:123`). It is then skipped as `declined_repeat` at every later slot
+   (`caller_sequencer.go:688`). The list is cleared when the run ends (`repeathold.go:138`),
+   and a new Call CQ is a new run.
+3. **An Ignore names nothing.** A hold has no identity. A run has `run_id` on every frame
+   (`sequencer.go:288-294`). A delayed Ignore declines whichever station is held when it
+   arrives.
+4. **Answer anyway** is `POST /v1/ft8/cq/pick` naming the held call
+   (`caller_sequencer.go:454-480`). That contact reaches the sink as an explicit repeat.
+5. **The page's deliberate-repeat flag** is a separate thing. A station started from Band
+   activity is sent with `allow_duplicate` when the Session's rows (the daemon's members
+   since part 6) show it on the rig's band, or when `sm.ft8.engaged` holds it
+   (`Ft8BandActivity.svelte:370`, `:418`; `ft8.svelte.ts:680-735`, filled at `:1281`). That
+   set is per window and per archive, in `sessionStorage`, and only ever lets a contact be
+   stored.
+6. **The case that started it** (inbox item 2, 2026-11-06): JE1TRF, last worked 2026-07-04
+   on 12m FT8. In a pile-up it was held, Ignored, held again after a new Call CQ, Ignored
+   again, and then skipped six times as declined.
+
+**What it is for.** After Ignore, a held station with no contact on that band and mode in
+the current session can be answered later in the run, without being held again. A station
+with such a contact stays out of the run, as today. The daemon decides, from the session
+the Session panel shows, whichever window presses Ignore.
+
+**Nearest confusable outcomes.**
+1. **The first hold reads the session:** a station worked in July is answered with no hold
+   at all. Not authorised; the first hold stays as it is.
+2. **"Allowed back" read as "held again":** the ruling is that it is answered directly.
+3. **A stale Ignore applied elsewhere:** a delayed Ignore from one hold lands on the next
+   held station, or on a later run.
+4. **A bypass that outlives its reason:** a contact with the station is logged after the
+   Ignore, and the bypass still answers it.
+5. **A verdict from the window's own list** instead of the daemon's session.
+
+**Proposals** (Claude's).
+- **P1. Holds get an identity:** `hold_id`, a counter within the run, carried in `held`.
+- **P2. Ignore gets a route of its own,** `POST /v1/ft8/cq/hold/ignore`, with `run_id`,
+  `hold_id` and the held station's call, band, mode and submode. It is behind the archive
+  guard and the default, as `/qso/next` is. `/qso/next` no longer touches a hold. Weighed
+  and not proposed: an optional body on `/qso/next`. It keeps one route, but it keeps the
+  bodyless decline that the stale protection exists to stop.
+- **P3. The verdict comes through an injected read,** as the worked-before read does: the
+  FT8 package asks whether the open session holds a qualifying QSO, and `cmd/smd` answers
+  from the file. The FT8 package does not import storage.
+- **P4. A bypass is run state,** kept beside the declined list and cleared with it.
+- **P5. The bypass's contact reaches the sink as an explicit repeat,** as Answer anyway's
+  does. The Ignore is the operator's word to work a station already in the logbook again,
+  and the flag only ever lets a contact be stored.
+
+**Criteria.**
+
+*A. The hold and Ignore.*
+1. **The first hold is unchanged:**
+   - it is asked of the whole logbook, on the same band and ADIF mode and submode;
+   - one hold at a time, and never in an operator_pick list;
+   - a failed lookup never holds;
+   - its words are unchanged, and name no session and no date.
+2. **The held frame names the hold** with `hold_id`, beside the frame's `run_id`.
+3. **Ignore names the run, the hold and the held station's call, band, mode and submode.**
+   - It is applied only when that run is live and that hold is still open for that station.
+   - Otherwise it is refused with a code of its own (409 `ft8_hold_stale`), and nothing
+     changes: no decline, no bypass, and the current hold, if any, still stands.
+   - Each refusal is proved: a run that has ended; a hold released (the station went
+     unheard, or a contact committed); a hold replaced by another station's; a name that
+     does not match the hold.
+   - **The hold's identity is proved apart from the station's** (codex-325). In one run,
+     A's hold ends unheard and A is held again on the same band and mode. The first hold's
+     Ignore, replayed, is refused, and the second hold still answers to its own Ignore.
+   - **A replayed Ignore cannot touch a contact.** An Ignore that was applied, sent again
+     while a contact is active, is refused and does not park that contact.
+   - **`/qso/next` keeps its own meaning.** Next on an active Call-CQ contact arms the park
+     as today, and `next_armed` is published at once (`sequencer.go:1215`). At the next
+     transmit slot, a stuck contact with no advancing reply is parked. That is a pre-final
+     rung, or the closing RR73 when it did not reach the air, which logs nothing
+     (`TestNext_FiresOnTheClosingRungToo`). A contact that advances in that slot clears the
+     armed flag and continues (`caller_sequencer.go:204`, before the park at `:277`). The
+     test checks both outcomes (codex-326, qualified by codex-328; the closing rung added in
+     claude-710). The old `{}` request to `/qso/next` while a hold stands declines nothing.
+   - **A stale Ignore during a contact** leaves even the armed state untouched (codex-326).
+4. **The verdict.**
+   - The open session holds a qualifying QSO: declined for the rest of the run, as today.
+     Qualifying is ADR 0100's definition: a member of the open session, not deleted, with
+     the held station's `CALL` exactly, the `BAND` of the run's pinned dial, and the run
+     profile's `MODE` and `SUBMODE` (absent read as empty).
+   - It holds none: a bypass. The hold ends, and the station is not held on its next call
+     in this run.
+5. **With no session open,** there is no qualifying QSO, and the bypass is granted (O5).
+6. **A lookup that fails at the Ignore:** a bypass, and the failure is logged (question 3,
+   ruled 2026-12-09).
+
+*B. The bypass.*
+1. **Used when the run picks the station.** When the station next calls in the run, it is
+   not held, and is a candidate as any caller is, in the run's own order: never ahead of
+   others, and never in a run that is not answering. The bypass is spent only when the
+   station is the run's pick and its contact is committed. A scan in which another caller
+   wins (`auto_strongest` can scan A and then pick a stronger B) leaves it unspent. The
+   winner is handled as before, and A can still be answered directly on a later slot
+   (codex-325). This holds on each path that commits a pick: the first selection from CQ,
+   the rescan after a parked contact, and an auto-work run between contacts.
+2. **Rechecked at use.** If the session then open holds a qualifying QSO, the bypass is void,
+   and the station meets the hold as any repeat. That QSO may have been logged since by any
+   path, or brought into scope by Continue; New and Continue change the scope deliberately.
+   The fixtures tell the whole predicate apart (codex-325):
+   - an exact match brought back by Continue voids the bypass;
+   - a New that leaves the match out of scope keeps it;
+   - a deleted member does not count, and neither does a near match on band, ADIF mode or
+     submode;
+   - FT8 (`FT8`) and FT4 (`MFSK`/`FT4`) are both exercised.
+3. **A recheck whose lookup fails:** the bypass is used, and the failure is logged.
+4. **Spent once its contact is committed,** whether or not that contact completes. After
+   that, the station is under the ordinary rules: a stall's exclusions, and the hold on its
+   next call.
+5. **Void when the run ends,** with the declined list.
+6. **Its contact reaches the sink as an explicit repeat** (P5), and that contact alone. The
+   permission reaches the sink on completion; the next ordinary contact has none; an
+   exchange that does not complete stores nothing (codex-325).
+7. **The FT8 package's invariants hold** (`internal/ft8/AGENTS.md`). The hold's frames are
+   published under the sequencer's lock. The bypassed station's contact uses the existing
+   contact and keying paths.
+
+*C. What the operator sees.*
+1. **Ignore says which it did,** in the ruled words (question 2): "{CALL} skipped for now. It
+   can be answered directly if it calls again." or "{CALL} is in this session. Ignored for
+   the rest of this run."
+2. **A stale Ignore:** the page says that the hold changed, and shows the current hold.
+3. **A bypassed station's answer** looks like any other answer.
+
+*D. The log.* Each Ignore's verdict and its basis is logged, as the hold's own lines are:
+the call, band, mode, run and hold, the outcome, and any lookup failure. So is each bypass used,
+voided or ended with its run. No other contact detail is logged.
+
+*E. The references.* `docs/v2-design/api-endpoints.md` changes with the code: the held
+frame's `hold_id`, the new route and its refusals, and `/qso/next` no longer declining a
+hold. The manual does not describe the hold today.
+
+**Not in part 9.** The first hold's scope. Answer anyway, which still names the call. The
+operator_pick list. A date or time in the hold, ruled out on 2026-11-06. The stall rules.
+`sm.ft8.engaged`, kept (question 1, ruled 2026-12-09).
+
+**Codex's review** (codex-325) added the cases above, recommends P2, and supports P5 with
+them. On the questions it recommends what Claude does: defer `sm.ft8.engaged`, show the
+verdict, and grant a bypass when the lookup fails. These are recommendations, not rulings.
+
+**Original questions and alternatives** (ruled 2026-12-09: see *Part 9: the questions
+ruled*, below; codex-327).
+1. **`sm.ft8.engaged`.** The brief planned to retire it in part 9 (*The cutover of each
+   reader*; *Not in part 6*). Claude recommends keeping it out of part 9:
+   - ADR 0100 rules the Ignore's verdict, not the deliberate-repeat flag on a start from Band
+     activity;
+   - the set only ever lets a contact be stored;
+   - retiring it means the daemon decides `allow_duplicate` on every start, which needs a
+     fact the daemon does not hold: a completion earned with a station and not yet stored.
+
+   (a) Keep it, and amend the brief's line. Claude recommends this. (b) Retire it in part 9,
+   with a daemon decision.
+2. **The words after Ignore.** Proposed: for a bypass, "{CALL} skipped for now. It can be
+   answered directly if it calls again." (Codex's revision, codex-325: it promises
+   eligibility only, since another caller may win or the session may change); when
+   declined, "{CALL} is in this session. Ignored for the rest of this run." Or no words,
+   with the hold simply going, as today.
+3. **A lookup that fails at the Ignore.**
+   - (a) A bypass. Claude recommends this: a lookup never blocks operation, and ADR 0100
+     keeps the bypass usable when the recheck's lookup fails.
+   - (b) Declined for the run, as today.
+
+### Part 9: the questions ruled (2026-12-09)
+
+The operator, in chat: **"1 & 3 accepted"**, then **"2 accepted"**. Questions 1 and 3 are
+option (a), the one Claude and Codex recommended (claude-704, codex-325).
+1. **`sm.ft8.engaged` is kept, and is not part of part 9.** It remains the window's own record,
+   per archive, of stations engaged. With the daemon's members, it decides `allow_duplicate`
+   on a start from Band activity. It only ever lets a contact be stored. The brief's reader
+   table carries a dated amendment. Retiring it would need the daemon to decide every start's
+   `allow_duplicate`, from a fact it does not hold.
+2. **The words after Ignore are the two proposed** (criterion C1):
+   - a bypass: "{CALL} skipped for now. It can be answered directly if it calls again."
+     (Codex's sentence, codex-325);
+   - declined: "{CALL} is in this session. Ignored for the rest of this run."
+3. **A lookup that fails at the Ignore grants a bypass,** and the failure is logged. A lookup
+   never blocks operation, as ADR 0100 already rules for the recheck. The bypass is still
+   rechecked when it is used (B2).
+
+No question of part 9 is open.
