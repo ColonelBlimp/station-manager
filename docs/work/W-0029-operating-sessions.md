@@ -8883,3 +8883,91 @@ toast) and choice 6 (the guard's list extended) stand as built.
 - **Committed** on the operator's word (2026-12-08: "run ci:local, then commit and push"),
   after `task ci:local` passed on this tree. Still to do: the deploy, with the app closed
   (ruling 9).
+
+### Part 8 at the station (2026-12-09; the operator's deploy; uncommitted when written)
+
+With `8e3c24c4` pushed and its hosted run passed, Claude named the install as the operator's,
+with the app closed (ruling 9). The operator reported: **"deployed"**.
+
+**What was there before, and what is there now.** Checked locally and read-only, with no
+request to the station's daemon.
+- Before: `2.0.0~alpha.5.360.g0eabd17e`, the pair part 7 recorded (2026-12-04). Claude did
+  not read it again before this install.
+- Now: both at `2.0.0~alpha.5.366.g8e3c24c4`, installed in one transaction (one install
+  transaction id for both) at 08:09:03 and 08:09:04 CAT. `rpm -V` of both packages exits 0,
+  with no file differing. The `smd` user service has been active since 08:09:05 CAT,
+  running, with no restart by the service manager.
+- Whether the app was closed for the install (ruling 9) is not something Claude checked.
+  No desktop app process is running now.
+- What the six commits between them bring: only part 8 (`8e3c24c4`). The other five are
+  records (`e700b400`, `52a70f30`, `4cfcfcc4`, `598df212`, `797a05eb`). No migration file
+  changed. Installed changes:
+  - the daemon: `POST /v1/operating-session/email` and `/export`; `POST /v1/session/export`
+    gone (404); the state read's 503 `operating_session_close_owed`;
+  - the page: the Export dialog's Send and Download name the open session, and say so when
+    it changed;
+  - the desktop program: the exit report reads past that one refusal.
+
+**The hosted CI at the time of the install.** The run on `8e3c24c4` (48085287331) had
+completed with success on 2026-12-08, before the install, read from its own output.
+
+**What the operator saw.** Nothing has been reported yet beyond "deployed".
+
+**Not yet seen at the station:**
+- the Export dialog's Download of the session's contacts, and its Send of the part not yet
+  emailed, served as before (A1, A4);
+- a refusal's words in the dialog, with the dialog kept open and the Session read again,
+  and no "export failed" notification (B1, B2). These are not expected in ordinary use: a
+  refusal needs the session to change between the read and the request;
+- the Logbook's email of selected contacts, unchanged (C1).
+
+The owed-close refusal needs a fault at the start, and is not expected at all.
+
+**The way back, as it stands.** The earlier pair is not kept. The deploy overwrote
+`build/private/station-manager-dev.x86_64.rpm` and
+`build/release/station-manager-desktop.x86_64.rpm` (08:08:55 and 08:08:33 CAT), and no
+file there carries `0eabd17e` in its name. It can be built again from that commit. Since
+no migration changed, going back would change the daemon's routes, the page and the
+desktop program only. No copy of the station's data is known to Claude.
+
+### Part 8 at the station: what the daemon's log shows since the install (2026-12-09; uncommitted when written)
+
+On the operator's word ("read the smd.log since the install"). Read from `smd.log`, which
+records each request with its time and answer. No request was made to the daemon, and
+nothing of any contact was read. Times are CAT, the log's own. The log's last line is at
+08:11:41. It was read at 08:43, so nothing reached the daemon in between.
+
+**Before the install.** The section above says Claude did not check whether the app was
+closed (ruling 9); the log answers it. The previous build (`2.0.0-alpha.5-360-g0eabd17e`)
+had started at 07:22:02, after stopping at 16:46:39 the day before. From then until its
+stop for the install at 08:08:55, no request reached it and no subscriber connected. So
+the app was not open for the install.
+
+**The new daemon's start.** `2.0.0-alpha.5-366-g8e3c24c4` started at 08:09:05. The
+migrations made no change, both schemas were verified, and both listeners were up at
+08:09:07. The rig did not answer: quiet at 08:09:12, given up at 08:09:17, with no later
+line of it connecting. That was also so at the 07:22 start before the install. SM Cloud
+could not be reached either: its identity check at 08:09:10 got no answer, and its reconcile
+failed at 08:11:10, as at 07:22:07 and 07:24:07 before the install. Neither is of this
+install. Since the install the log has 116 info lines and 12 warn lines, and no error line.
+The warnings are those six, and each start's own two (the RTS/DTR caution and SM Cloud's
+plain http).
+
+**The app, opened once, for 40 seconds.**
+- 08:11:01: admitted (`POST /v1/app/lifetime`, 200). The page read the session's state,
+  the archives, the default logbook, the configuration, the session's contacts, Continue's
+  list and the logbook's count, every answer 200. The FT8 view claimed FT8 (200), and its
+  capture was deferred because the rig was not live.
+- 08:11:13: Station Events; 08:11:15: the Logbook (its list, destinations, contacts and
+  count, every answer 200); 08:11:38: FT8 again.
+- 08:11:41: the app's close: FT8's state; the close's own disarm (202); the session read
+  (200, not the owed-close refusal); `POST /v1/operating-session/exit`, 200; one more read
+  of the session by the page, 200; then every subscription ended. A confirmed exit.
+- Every answer since the install: 41 of 200, 1 of 202, 2 of 101. No contact was submitted,
+  and no session control was sent. Neither of part 8's routes was asked for
+  (`/v1/operating-session/email`, `/export`), and neither was the Logbook's email.
+
+**Not yet seen at the station, after this.** Seen in the requests: the new build starts
+clean, admits the app, serves its reads, and takes a confirmed exit. Not seen: everything
+in the section above's list. The Export dialog was not opened to Download or Send, and the
+Logbook's email was not used.
