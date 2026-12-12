@@ -554,9 +554,10 @@ CAT-live re-tune is opt-out** via the daemon config `restore_rig_on_mode_switch`
   button (the arm gate; red when enabled, gated on a live rig via
   `displayedState.isLive`); a **CQ slot** parity selector (WSJT-X "Tx even/1st":
   **Next** = call CQ on the next slot regardless of parity, the fast default; **Even**
-  = :00/:30; **Odd** = :15/:45) — operating state in localStorage (`sm.ft8.tx.parity`,
-  like the selected offset), sent as `tx_parity` on `cq/start`, locked while a session
-  is active; caller-side only (answering a CQ forces the opposite parity); **Call CQ**
+  = :00/:30 on FT8, :00.0/:15.0/:30.0/:45.0 on FT4; **Odd** = :15/:45 on FT8,
+  :07.5/:22.5/:37.5/:52.5 on FT4) — held in memory only, not saved: a reload returns it
+  to Next (`ft8State.txParity`; unlike the selected offset, which persists). Sent as
+  `tx_parity` on `cq/start`, locked while a session is active; caller-side only (answering a CQ forces the opposite parity); **Call CQ**
   and **Abandon** buttons, always visible but gated (Call CQ enabled when armed + idle +
   offset + callsign; Abandon only while a sequenced session — answer-a-CQ or call-CQ —
   is active); a **Next** button that
