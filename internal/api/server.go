@@ -499,61 +499,13 @@ func (s *Server) registerRoutes(mux *routeMux, cfg config.Config, logger *loggin
 		apiMux.HandleFunc("POST /v1/rig/tx/recheck", s.handleRigTxRecheck)
 	}
 
-	// FT8 occupancy SSE — opt-in via ft8.enabled (ADR 0029 step a). When the
-	// FT8 subsystem is disabled the route is not registered (404 → SPA
-	// fallthrough), same shape as the rig SSE. The ft8.Service.HTTPHandler
-	// closure subscribes to the subsystem's occupancy hub per connection, with
-	// a one-slot replay cache for late subscribers; disconnect-safety +
-	// multi-subscriber fan-out are handled there. Shares the SSE subscriber cap
-	// (limitEventSubscribers) with the other two long-lived streams. Live
-	// occupancy needs a CGO capture build; on the static build the subsystem is
 	// Evidence capture status (spot-network design §4.1's local honesty
 	// surface) — registered unconditionally: "disabled" is itself the answer
 	// when no writer exists, and gating the route would make "capture off"
 	// indistinguishable from "endpoint missing".
 	apiMux.HandleFunc("GET /v1/evidence/status", s.handleEvidenceStatus)
 
-	// idle and the stream simply carries keepalives until a slot is processed.
-	if ft8RoutesServed(ft8Svc) {
-		apiMux.Handle("GET /v1/ft8/events", s.limitEventSubscribers(ft8Svc.HTTPHandler(s.shutdownCh)))
-		// FT8 transmit (ADR 0030 step e1) — arm/disarm the TX path and queue a
-		// message on the next slot. Same enablement gate as the SSE route;
-		// normal (not long-lived) requests, so the global limitConcurrent
-		// middleware covers them. The daemon owns the guaranteed stop, and
-		// arming is refused unless a rig is connected — neither can strand RF.
-		// Profile claim (ADR 0080): the FT view names FT8 or FT4 before it
-		// subscribes; refused with a distinct code while the other profile has
-		// anything live. Same enablement gate.
-		apiMux.HandleFunc("POST /v1/ft8/claim", s.handleFt8Claim)
-		apiMux.HandleFunc("POST /v1/ft8/tx/arm", s.handleFt8TxArm)
-		apiMux.Handle("POST /v1/ft8/tx/send", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8TxSend))))
-		// Manual sequencer (ADR 0031 step e3) — start/abandon an answer-a-CQ
-		// exchange the daemon then auto-advances. Same enablement gate.
-		apiMux.Handle("POST /v1/ft8/qso/start", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8QsoStart))))
-		// Work a station calling US, picked from the pile-up (ADR 0033 "work a
-		// caller") — a caller-style exchange against the chosen station; idle on
-		// completion. Abandon uses the shared qso/abandon route.
-		apiMux.Handle("POST /v1/ft8/qso/work", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8QsoWork))))
-		apiMux.Handle("POST /v1/ft8/qso/path", s.requireArchive(http.HandlerFunc(s.handleFt8QsoPath)))
-		apiMux.HandleFunc("POST /v1/ft8/qso/abandon", s.handleFt8QsoAbandon)
-		// Stop and reduce controls (disarm, abandon, autowork/stop, unbag, skip-on)
-		// and claim are exempt from the archive guard, so a stale tab can always
-		// stop; tx/arm and qso/skip guard only their TX-permitting value in-handler.
-		// Stop the auto-work run only (ADR 0065) — abandon stops run AND contact.
-		apiMux.HandleFunc("POST /v1/ft8/autowork/stop", s.handleFt8AutoWorkStop)
-		apiMux.HandleFunc("POST /v1/ft8/qso/skip", s.handleFt8QsoSkip)
-		apiMux.Handle("POST /v1/ft8/qso/next", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8QsoNext))))
-		// Caller-side sequencer (ADR 0033) — start a Call-CQ session that works the
-		// stations that answer (auto_first / operator_pick per ft8.tx.caller_answer_mode);
-		// abandon uses the shared qso/abandon route. Same enablement gate.
-		apiMux.Handle("POST /v1/ft8/cq/start", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8CqStart))))
-		// Commit a listed operator_pick answerer into the run (ADR 0065) — the
-		// candidate list rides the ft8-qso SSE (answerers).
-		apiMux.Handle("POST /v1/ft8/cq/pick", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8CqPick))))
-		apiMux.Handle("POST /v1/ft8/cq/bag", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8CqBag))))
-		apiMux.HandleFunc("POST /v1/ft8/cq/unbag", s.handleFt8CqUnbag)
-		apiMux.Handle("POST /v1/ft8/cq/resume", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8CqResume))))
-	}
+	s.registerFt8Routes(apiMux, ft8Svc)
 
 	// pprof — opt-in via cfg.Server.EnableProfiling. Off by default
 	// because pprof exposes goroutine state, heap dumps, allocation
@@ -618,6 +570,66 @@ func (s *Server) registerRoutes(mux *routeMux, cfg config.Config, logger *loggin
 	}
 
 	return apiMux
+}
+
+// registerFt8Routes wires the FT8 routes, served only when ft8RoutesServed. Split out
+// of registerRoutes as that was split out of New: adding the Ignore route (W-0029 part
+// 9) took registerRoutes below the maintidx floor.
+//
+// FT8 occupancy SSE — opt-in via ft8.enabled (ADR 0029 step a). When the
+// FT8 subsystem is disabled the route is not registered (404 → SPA
+// fallthrough), same shape as the rig SSE. The ft8.Service.HTTPHandler
+// closure subscribes to the subsystem's occupancy hub per connection, with
+// a one-slot replay cache for late subscribers; disconnect-safety +
+// multi-subscriber fan-out are handled there. Shares the SSE subscriber cap
+// (limitEventSubscribers) with the other two long-lived streams. Live
+// occupancy needs a CGO capture build; on the static build the subsystem is
+// idle and the stream simply carries keepalives until a slot is processed.
+func (s *Server) registerFt8Routes(apiMux *routeMux, ft8Svc *ft8.Service) {
+	if !ft8RoutesServed(ft8Svc) {
+		return
+	}
+	apiMux.Handle("GET /v1/ft8/events", s.limitEventSubscribers(ft8Svc.HTTPHandler(s.shutdownCh)))
+	// FT8 transmit (ADR 0030 step e1) — arm/disarm the TX path and queue a
+	// message on the next slot. Same enablement gate as the SSE route;
+	// normal (not long-lived) requests, so the global limitConcurrent
+	// middleware covers them. The daemon owns the guaranteed stop, and
+	// arming is refused unless a rig is connected — neither can strand RF.
+	// Profile claim (ADR 0080): the FT view names FT8 or FT4 before it
+	// subscribes; refused with a distinct code while the other profile has
+	// anything live. Same enablement gate.
+	apiMux.HandleFunc("POST /v1/ft8/claim", s.handleFt8Claim)
+	apiMux.HandleFunc("POST /v1/ft8/tx/arm", s.handleFt8TxArm)
+	apiMux.Handle("POST /v1/ft8/tx/send", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8TxSend))))
+	// Manual sequencer (ADR 0031 step e3) — start/abandon an answer-a-CQ
+	// exchange the daemon then auto-advances. Same enablement gate.
+	apiMux.Handle("POST /v1/ft8/qso/start", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8QsoStart))))
+	// Work a station calling US, picked from the pile-up (ADR 0033 "work a
+	// caller") — a caller-style exchange against the chosen station; idle on
+	// completion. Abandon uses the shared qso/abandon route.
+	apiMux.Handle("POST /v1/ft8/qso/work", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8QsoWork))))
+	apiMux.Handle("POST /v1/ft8/qso/path", s.requireArchive(http.HandlerFunc(s.handleFt8QsoPath)))
+	apiMux.HandleFunc("POST /v1/ft8/qso/abandon", s.handleFt8QsoAbandon)
+	// Stop and reduce controls (disarm, abandon, autowork/stop, unbag, skip-on)
+	// and claim are exempt from the archive guard, so a stale tab can always
+	// stop; tx/arm and qso/skip guard only their TX-permitting value in-handler.
+	// Stop the auto-work run only (ADR 0065) — abandon stops run AND contact.
+	apiMux.HandleFunc("POST /v1/ft8/autowork/stop", s.handleFt8AutoWorkStop)
+	apiMux.HandleFunc("POST /v1/ft8/qso/skip", s.handleFt8QsoSkip)
+	apiMux.Handle("POST /v1/ft8/qso/next", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8QsoNext))))
+	// Caller-side sequencer (ADR 0033) — start a Call-CQ session that works the
+	// stations that answer (auto_first / operator_pick per ft8.tx.caller_answer_mode);
+	// abandon uses the shared qso/abandon route. Same enablement gate.
+	apiMux.Handle("POST /v1/ft8/cq/start", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8CqStart))))
+	// Commit a listed operator_pick answerer into the run (ADR 0065) — the
+	// candidate list rides the ft8-qso SSE (answerers).
+	apiMux.Handle("POST /v1/ft8/cq/pick", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8CqPick))))
+	apiMux.Handle("POST /v1/ft8/cq/bag", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8CqBag))))
+	apiMux.HandleFunc("POST /v1/ft8/cq/unbag", s.handleFt8CqUnbag)
+	apiMux.Handle("POST /v1/ft8/cq/resume", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8CqResume))))
+	// Ignore a repeat hold (W-0029 part 9): names the run and the hold; the
+	// daemon decides from the open session. /qso/next no longer touches a hold.
+	apiMux.Handle("POST /v1/ft8/cq/hold/ignore", s.requireArchive(s.requireDefault(http.HandlerFunc(s.handleFt8CqHoldIgnore))))
 }
 
 // tuneStopper and ft8Stopper adapt each SM-owned transmitter to the retune

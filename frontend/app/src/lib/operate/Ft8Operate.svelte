@@ -15,6 +15,7 @@
         skipQso,
         nextAnswerer,
         pickAnswerer,
+        ignoreHold,
         setCqModifier,
         cqModifierValid,
     } from './ft8.svelte';
@@ -274,10 +275,10 @@
     }
 
     // Repeat hold controls: Answer anyway is the pick intent naming the held call
-    // (accepted in any run shape while the hold stands); Ignore (the daemon's Next
-    // intent — relabelled 2026-09-13: the run moves on by itself, what the button
-    // adds is memory) declines it for the run. Both confirm by push — the hold
-    // leaves the next ft8-qso frame.
+    // (accepted in any run shape while the hold stands). Ignore names the hold and
+    // its run (W-0029 part 9), and the daemon decides from the session; the page
+    // says which it did, in the operator's words (ruled 2026-12-09). Both confirm
+    // by push — the hold leaves the next ft8-qso frame.
     let holdActing = $state(false);
     async function onHoldAnswer(): Promise<void> {
         const call = qso.held?.call ?? '';
@@ -290,12 +291,22 @@
             holdActing = false;
         }
     }
-    async function onHoldNext(): Promise<void> {
-        if (holdActing) return;
+    const IGNORE_WORDS = {
+        bypassed: (call: string) =>
+            `${call} skipped for now. It can be answered directly if it calls again.`,
+        declined: (call: string) => `${call} is in this session. Ignored for the rest of this run.`,
+    };
+    // A stale Ignore changed nothing; the panel already shows the hold that stands.
+    const HOLD_CHANGED = 'The hold changed before Ignore reached it, so nothing was ignored.';
+    async function onHoldIgnore(): Promise<void> {
+        const held = qso.held;
+        if (holdActing || !held) return;
         holdActing = true;
         try {
-            const r = await nextAnswerer();
-            if (!r.ok) toasts.error(r.message);
+            const r = await ignoreHold(held);
+            if (r.ok) toasts.info(IGNORE_WORDS[r.outcome](r.call));
+            else if (r.stale) toasts.warn(HOLD_CHANGED);
+            else toasts.error(r.message);
         } finally {
             holdActing = false;
         }
@@ -422,8 +433,7 @@
                     <button
                         type="button"
                         class="rounded-md border border-line px-2 py-1 text-xs font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
-                        onclick={onHoldNext}
-                        title="Skip for this run"
+                        onclick={onHoldIgnore}
                         disabled={holdActing}
                     >
                         Ignore

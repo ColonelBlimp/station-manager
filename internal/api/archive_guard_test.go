@@ -145,6 +145,8 @@ func protectedOps() []guardedOp {
 		{"ft8 cq bag", http.MethodPost, fixed("/v1/ft8/cq/bag"), ctJSON, fixed(`{"call":"K1ABC"}`)},
 		{"ft8 cq resume", http.MethodPost, fixed("/v1/ft8/cq/resume"), ctJSON, fixed("")},
 		{"ft8 qso next", http.MethodPost, fixed("/v1/ft8/qso/next"), ctJSON, fixed("")},
+		{"ft8 hold ignore", http.MethodPost, fixed("/v1/ft8/cq/hold/ignore"), ctJSON,
+			fixed(`{"run_id":"r","hold_id":1,"call":"K1ABC","band":"20m","mode":"FT8","submode":""}`)},
 		{"ft8 skip off", http.MethodPost, fixed("/v1/ft8/qso/skip"), ctJSON, fixed(`{"armed":false}`)},
 		{"ft8 path", http.MethodPost, fixed("/v1/ft8/qso/path"), ctJSON, fixed(`{"path":"S"}`)},
 	}

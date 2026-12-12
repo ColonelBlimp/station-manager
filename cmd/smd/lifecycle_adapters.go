@@ -687,6 +687,9 @@ func (d *daemon) initFt8() error {
 	// The runs' view of the logbook for the same-band/profile repeat hold
 	// (ft8/repeathold.go): the storage contest-dupe read, one-way import.
 	d.ft8.SetWorkedBefore(d.db.IsContestDuplicateByLogbookIDWithContext)
+	// The session an Ignore's verdict is read from (W-0029 part 9; ADR 0100 §7):
+	// the open session's contacts, as the Session panel shows them.
+	d.ft8.SetSessionQso(d.db.OperatingSessionHoldsQsoWithContext)
 	if d.evidenceReady && d.cfg.Evidence.Capture {
 		d.ft8.SetEvidenceSink(d.evidenceSink())
 	}

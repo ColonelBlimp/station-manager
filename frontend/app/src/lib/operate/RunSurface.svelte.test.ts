@@ -47,6 +47,7 @@ function installActions(over: Partial<Ft8TxActions> = {}): void {
         bagAnswerer: ok,
         unbagAnswerer: ok,
         resumeDrain: ok,
+        ignoreHold: () => Promise.resolve({ ok: false as const, stale: false, message: '' }),
         ...over,
     });
 }

@@ -76,6 +76,15 @@ func TestMain(m *testing.M) {
 		}
 		code = 1
 	}
+	// The held-frame probe (W-0029 part 9, repeathold_ignore_test.go).
+	if v := heldViolationReport(); len(v) > 0 {
+		sort.Strings(v)
+		fmt.Fprintf(os.Stderr, "\nFAIL: %d frame(s) showed a hold without its run (W-0029 part 9):\n", len(v))
+		for _, line := range v {
+			fmt.Fprintf(os.Stderr, "  %s\n", line)
+		}
+		code = 1
+	}
 	os.Exit(code)
 }
 

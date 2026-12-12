@@ -16,10 +16,11 @@ import {
     resetFt8ForTests,
     type Ft8TxResult,
     type Ft8TxActions,
+    type Ft8HeldRepeat,
 } from './ft8.svelte';
 import { rig } from './rig.svelte';
 import { session } from './session.svelte';
-import { _resetForTests as resetToasts } from '../ui/toasts.svelte';
+import { _resetForTests as resetToasts, toastsState } from '../ui/toasts.svelte';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const okResult = (): Promise<Ft8TxResult> => Promise.resolve({ ok: true, message: '' });
@@ -40,6 +41,7 @@ function armReady(over: Partial<Ft8TxActions> = {}): void {
         bagAnswerer: okResult,
         unbagAnswerer: okResult,
         resumeDrain: okResult,
+        ignoreHold: (h) => Promise.resolve({ ok: true, outcome: 'bypassed', call: h.call }),
         ...over,
     });
     rig.cat = 'connected';
@@ -372,10 +374,11 @@ describe('Ft8Operate custom CQ', () => {
 
 // Repeat hold (operator ruling 2026-09-13, W-0019): a station the run is holding
 // as already worked on this band/profile is announced with the operator's two
-// choices — Answer anyway (the pick intent on that call) or Ignore (declines it
-// for the run; the daemon's Next intent, relabelled 2026-09-13 because the run
-// moves on by itself and what the button adds is memory). Never auto-answered,
-// never auto-skipped.
+// choices — Answer anyway (the pick intent on that call) or Ignore. Never
+// auto-answered, never auto-skipped. Since W-0029 part 9 Ignore names the hold
+// and the run, and the daemon decides from the session: a station the session
+// holds a contact with is ignored for the rest of the run; any other is skipped
+// for now, and answered directly if it calls again. The page says which.
 // Operator ruling 2026-09-13: the role label lives on the header bar only; the
 // copy under the worked call was a second "Calling CQ" a few lines apart.
 describe('Ft8Operate role label appears once', () => {
@@ -402,11 +405,14 @@ describe('Ft8Operate repeat hold', () => {
             mode: 'MFSK',
             submode: 'FT4',
             reason: 'worked_before',
+            holdId: 7,
+            runId: 'run-1',
         };
     };
 
     it('names the held station, the band and mode, and offers Answer anyway / Ignore', async () => {
         const picked: string[] = [];
+        const ignored: Ft8HeldRepeat[] = [];
         let nexts = 0;
         armReady({
             pickAnswerer: (call) => {
@@ -416,6 +422,10 @@ describe('Ft8Operate repeat hold', () => {
             next: () => {
                 nexts++;
                 return okResult();
+            },
+            ignoreHold: (h) => {
+                ignored.push({ ...h });
+                return Promise.resolve({ ok: true, outcome: 'bypassed', call: h.call });
             },
         });
         hold();
@@ -433,9 +443,72 @@ describe('Ft8Operate repeat hold', () => {
         expect(picked).toEqual(['ZS6BOS']);
 
         expect(screen.queryByRole('button', { name: 'Next' })).toBeNull(); // the generic Next hides while held
-        await fireEvent.click(screen.getByRole('button', { name: 'Ignore' })); // the daemon's Next intent, relabelled
+        await fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
         await flush();
-        expect(nexts).toBe(1);
+        expect(ignored).toEqual([
+            {
+                call: 'ZS6BOS',
+                grid: 'KG33',
+                snr: -6,
+                band: '20m',
+                mode: 'MFSK',
+                submode: 'FT4',
+                reason: 'worked_before',
+                holdId: 7,
+                runId: 'run-1',
+            },
+        ]);
+        expect(nexts).toBe(0); // Ignore is not Next any more
+    });
+
+    // C1, in the operator's words (W-0029 part 9, question 2, ruled 2026-12-09).
+    it.each([
+        ['bypassed', 'ZS6BOS skipped for now. It can be answered directly if it calls again.'],
+        ['declined', 'ZS6BOS is in this session. Ignored for the rest of this run.'],
+    ] as const)('says what an Ignore did: %s', async (outcome, words) => {
+        armReady({
+            ignoreHold: (h) => Promise.resolve({ ok: true, outcome, call: h.call }),
+        });
+        hold();
+        render(Ft8Operate);
+        flushSync();
+        await fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+        await flush();
+        expect(toastsState.items.map((t) => t.message)).toEqual([words]);
+    });
+
+    // C2: an Ignore that reached the daemon after its hold changed did nothing; the
+    // page says so, and the panel goes on showing the hold the frames show.
+    it('says the hold changed when the Ignore was stale', async () => {
+        armReady({
+            ignoreHold: () => Promise.resolve({ ok: false, stale: true, message: 'daemon words' }),
+        });
+        hold();
+        render(Ft8Operate);
+        flushSync();
+        await fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+        await flush();
+        expect(toastsState.items.map((t) => t.message)).toEqual([
+            'The hold changed before Ignore reached it, so nothing was ignored.',
+        ]);
+        expect(screen.getByRole('status', { name: 'Repeat held' })).toHaveTextContent('ZS6BOS');
+    });
+
+    it('shows any other refusal as it came', async () => {
+        armReady({
+            ignoreHold: () =>
+                Promise.resolve({
+                    ok: false,
+                    stale: false,
+                    message: 'FT transmit is unavailable.',
+                }),
+        });
+        hold();
+        render(Ft8Operate);
+        flushSync();
+        await fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+        await flush();
+        expect(toastsState.items.map((t) => t.message)).toEqual(['FT transmit is unavailable.']);
     });
 
     it('shows nothing when no station is held', () => {

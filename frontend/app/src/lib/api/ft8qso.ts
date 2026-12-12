@@ -69,6 +69,11 @@ async function postFt8Qso(
     if (response.ok) {
         return { kind: 'ok' };
     }
+    return refusalOf(response);
+}
+
+/** A daemon refusal as an outcome: its code and message, server-side for a 5xx. */
+async function refusalOf(response: Response): Promise<Exclude<Ft8QsoOutcome, { kind: 'ok' }>> {
     const errBody = await readJsonBody(response);
     const err = isPlainObject(errBody) ? (errBody as unknown as DaemonError) : null;
     const code = err?.code ?? 'unknown_error';
@@ -76,6 +81,70 @@ async function postFt8Qso(
     return response.status >= 500
         ? { kind: 'server', code, message }
         : { kind: 'validation', code, message };
+}
+
+/** The hold an Ignore names (W-0029 part 9): the run and the hold, and the held
+ *  station's call, band, mode and submode, as the ft8-qso frame carried them. */
+export interface Ft8HoldName {
+    runId: string;
+    holdId: number;
+    call: string;
+    band: string;
+    mode: string;
+    submode: string;
+}
+
+/** What the daemon answered an Ignore: what it did, or why it did nothing. */
+export type Ft8IgnoreOutcome =
+    | { kind: 'ok'; outcome: 'bypassed' | 'declined'; call: string }
+    | Exclude<Ft8QsoOutcome, { kind: 'ok' }>;
+
+/** Ignore a repeat hold (W-0029 part 9; ADR 0100 §7). The daemon decides from the
+ *  open session: `declined` — the session holds a contact with the station, ignored
+ *  for the rest of the run; `bypassed` — it does not, and the station is answered
+ *  directly if it calls again. A hold that is no longer the one standing is 409
+ *  `ft8_hold_stale`, and nothing changes. The hold's end comes back by push. */
+export async function ignoreFt8Hold(
+    h: Ft8HoldName,
+    signal?: AbortSignal
+): Promise<Ft8IgnoreOutcome> {
+    const fetched = await liveFetch(
+        '/v1/ft8/cq/hold/ignore',
+        {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                run_id: h.runId,
+                hold_id: h.holdId,
+                call: h.call,
+                band: h.band,
+                mode: h.mode,
+                submode: h.submode,
+            }),
+            signal,
+        },
+        boundDefault()
+    );
+    if (!fetched.ok) {
+        return { kind: fetched.kind, message: fetched.message };
+    }
+    const { response } = fetched;
+    if (!response.ok) {
+        return refusalOf(response);
+    }
+    const body = await readJsonBody(response);
+    if (
+        isPlainObject(body) &&
+        (body.outcome === 'bypassed' || body.outcome === 'declined') &&
+        typeof body.call === 'string'
+    ) {
+        return { kind: 'ok', outcome: body.outcome, call: body.call };
+    }
+    return {
+        kind: 'server',
+        code: 'unreadable_answer',
+        message: 'The daemon answered the Ignore in a form this page cannot read.',
+    };
 }
 
 /** Start answering a CQ. slotUtc is the RFC3339 start of the slot the CQ was heard

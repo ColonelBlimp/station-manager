@@ -133,6 +133,8 @@ func liveFt8Ops() []guardedOp {
 		{"ft8 cq bag", http.MethodPost, fixed("/v1/ft8/cq/bag"), ctJSON, fixed(`{"call":"K1ABC"}`)},
 		{"ft8 cq resume", http.MethodPost, fixed("/v1/ft8/cq/resume"), ctJSON, fixed(`{}`)},
 		{"ft8 qso next", http.MethodPost, fixed("/v1/ft8/qso/next"), ctJSON, fixed(`{}`)},
+		{"ft8 hold ignore", http.MethodPost, fixed("/v1/ft8/cq/hold/ignore"), ctJSON,
+			fixed(`{"run_id":"r","hold_id":1,"call":"K1ABC","band":"20m","mode":"FT8","submode":""}`)},
 		{"ft8 skip off", http.MethodPost, fixed("/v1/ft8/qso/skip"), ctJSON, fixed(`{"armed":false}`)},
 	}
 }
@@ -150,16 +152,17 @@ type serviceAnswer struct {
 }
 
 var ft8ServiceAnswers = map[string]serviceAnswer{
-	"ft8 arm on":    {true, http.StatusConflict, "archive_switch_pending", "api.handleFt8TxArm"},
-	"ft8 send":      {true, http.StatusConflict, "archive_switch_pending", "api.handleFt8TxSend"},
-	"ft8 qso start": {true, http.StatusConflict, "archive_switch_pending", "api.handleFt8QsoStart"},
-	"ft8 qso work":  {true, http.StatusConflict, "archive_switch_pending", "api.handleFt8QsoWork"},
-	"ft8 cq start":  {true, http.StatusConflict, "archive_switch_pending", "api.handleFt8CqStart"},
-	"ft8 cq pick":   {false, http.StatusConflict, "ft8_no_cq_pick_run", "api.handleFt8CqPick"},
-	"ft8 cq bag":    {false, http.StatusConflict, "ft8_no_cq_pick_run", "api.handleFt8CqBag"},
-	"ft8 cq resume": {false, http.StatusConflict, "ft8_no_cq_pick_run", "api.handleFt8CqResume"},
-	"ft8 qso next":  {false, http.StatusConflict, "ft8_no_answerer", "api.handleFt8QsoNext"},
-	"ft8 skip off":  {false, http.StatusAccepted, "", ""},
+	"ft8 arm on":      {true, http.StatusConflict, "archive_switch_pending", "api.handleFt8TxArm"},
+	"ft8 send":        {true, http.StatusConflict, "archive_switch_pending", "api.handleFt8TxSend"},
+	"ft8 qso start":   {true, http.StatusConflict, "archive_switch_pending", "api.handleFt8QsoStart"},
+	"ft8 qso work":    {true, http.StatusConflict, "archive_switch_pending", "api.handleFt8QsoWork"},
+	"ft8 cq start":    {true, http.StatusConflict, "archive_switch_pending", "api.handleFt8CqStart"},
+	"ft8 cq pick":     {false, http.StatusConflict, "ft8_no_cq_pick_run", "api.handleFt8CqPick"},
+	"ft8 cq bag":      {false, http.StatusConflict, "ft8_no_cq_pick_run", "api.handleFt8CqBag"},
+	"ft8 cq resume":   {false, http.StatusConflict, "ft8_no_cq_pick_run", "api.handleFt8CqResume"},
+	"ft8 qso next":    {false, http.StatusConflict, "ft8_no_answerer", "api.handleFt8QsoNext"},
+	"ft8 hold ignore": {false, http.StatusConflict, "ft8_hold_stale", "api.handleFt8CqHoldIgnore"},
+	"ft8 skip off":    {false, http.StatusAccepted, "", ""},
 }
 
 func wantServiceAnswer(t *testing.T, w *httptest.ResponseRecorder, a serviceAnswer) {

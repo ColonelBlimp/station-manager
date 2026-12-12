@@ -79,6 +79,7 @@ describe('ArchiveSwitchGate stop controls', () => {
             bagAnswerer: () => ok,
             unbagAnswerer: () => ok,
             resumeDrain: () => ok,
+            ignoreHold: () => Promise.resolve({ ok: false as const, stale: false, message: '' }),
             skip: () => ok,
         });
         ft8State.tx.armed = true;
@@ -164,6 +165,7 @@ describe('ArchiveSwitchGate unconfirmed stops', () => {
             bagAnswerer: () => ok,
             unbagAnswerer: () => ok,
             resumeDrain: () => ok,
+            ignoreHold: () => Promise.resolve({ ok: false as const, stale: false, message: '' }),
             skip: () => ok,
         });
         ft8State.tx.armed = true;

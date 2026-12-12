@@ -399,6 +399,52 @@ func TestHandleFt8QsoNext_RouteIsWiredAndRefusesWithoutAnAnswerer(t *testing.T) 
 	}
 }
 
+// The Ignore of a repeat hold (W-0029 part 9; sequencing rules in
+// internal/ft8/repeathold_ignore_test.go). Driven through the full server handler,
+// as Next is, so the route registration is covered. With no keyer there is no run
+// and no hold, so the reachable answer is the stale refusal: 409 ft8_hold_stale,
+// which proves route, body parsing and mapping in one pass.
+func TestHandleFt8CqHoldIgnore_RouteIsWiredAndRefusesAHoldThatIsNotStanding(t *testing.T) {
+	srv := appTestServer(t, nil, ft8.NewService(types.Ft8Config{Enabled: true}, &logging.Service{}, ""))
+	body := `{"run_id":"01900000-0000-7000-8000-000000000000","hold_id":3,"call":"JE1TRF","band":"10m","mode":"FT8","submode":""}`
+	req := withLiveContext(t, srv, httptest.NewRequest(http.MethodPost, "/v1/ft8/cq/hold/ignore", strings.NewReader(body)))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	serveAsApp(srv, w, req)
+
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status=%d, want %d (body %s)", w.Code, http.StatusConflict, w.Body.String())
+	}
+	if got := decodeErrCode(t, w); got != "ft8_hold_stale" {
+		t.Fatalf("code=%q, want ft8_hold_stale (body %s)", got, w.Body.String())
+	}
+}
+
+// An Ignore must name the hold: the run, the hold, and the held station's call,
+// band, mode and submode. The submode is named even when it is empty, as FT8's is
+// (codex-334): an Ignore that leaves it out has not named the hold. Anything less
+// is 400, before the FT8 service is asked.
+func TestHandleFt8CqHoldIgnore_AnIgnoreThatDoesNotNameAHoldIsRefused(t *testing.T) {
+	srv := appTestServer(t, nil, ft8.NewService(types.Ft8Config{Enabled: true}, &logging.Service{}, ""))
+	for name, body := range map[string]string{
+		"no run":     `{"hold_id":3,"call":"JE1TRF","band":"10m","mode":"FT8","submode":""}`,
+		"no hold":    `{"run_id":"r","call":"JE1TRF","band":"10m","mode":"FT8","submode":""}`,
+		"a bad hold": `{"run_id":"r","hold_id":0,"call":"JE1TRF","band":"10m","mode":"FT8","submode":""}`,
+		"no call":    `{"run_id":"r","hold_id":3,"band":"10m","mode":"FT8","submode":""}`,
+		"no band":    `{"run_id":"r","hold_id":3,"call":"JE1TRF","mode":"FT8","submode":""}`,
+		"no mode":    `{"run_id":"r","hold_id":3,"call":"JE1TRF","band":"10m","submode":""}`,
+		"no submode": `{"run_id":"r","hold_id":3,"call":"JE1TRF","band":"10m","mode":"FT8"}`,
+	} {
+		req := withLiveContext(t, srv, httptest.NewRequest(http.MethodPost, "/v1/ft8/cq/hold/ignore", strings.NewReader(body)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		serveAsApp(srv, w, req)
+		if w.Code != http.StatusBadRequest || decodeErrCode(t, w) != "invalid_field_value" {
+			t.Errorf("%s: %d %s; want 400 invalid_field_value", name, w.Code, w.Body.String())
+		}
+	}
+}
+
 // The operator_pick pop endpoint (ADR 0065; sequencing rules in
 // internal/ft8/operatorpick_test.go). Driven through the full server handler for
 // the same reason as Next above: an unwired route answers 404 and the drawer's

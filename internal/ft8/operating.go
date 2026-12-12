@@ -45,19 +45,42 @@ var ErrNoAppLifetime = fmt.Errorf("%w: the request names none", ErrLifetimeNotCu
 // path every other stop takes, with the cause the daemon uses when nobody is attending.
 // It returns when the transmission in flight has ended. A contact already earned is
 // still logged (invariant 1). PublishOperating is the third step.
+//
+// The session read's copy of the lifetime goes last. Until the stop has abandoned the
+// outgoing run, a slot can still pick for it, and its rechecks must read the session
+// that run operates in, the outgoing lifetime's: an empty lifetime would read no
+// session, and a bypass that session voids would be used (codex-335). Commands
+// cannot see the difference: they wait for seqGate, held throughout.
 func (s *Service) RetireOperating() {
 	s.seqGate.Lock()
 	defer s.seqGate.Unlock()
 	s.operatingLifetime = ""
 	s.disarmTxLocked(disarmUnattended)
+	s.setOperatingLocked("")
 }
 
 // PublishOperating makes lifetime the one that may operate. Between RetireOperating and
 // this, none may.
 func (s *Service) PublishOperating(lifetime string) {
 	s.seqGate.Lock()
-	s.operatingLifetime = lifetime
+	s.setOperatingLocked(lifetime)
 	s.seqGate.Unlock()
+}
+
+// setOperatingLocked names the lifetime that may operate, and the one whose session
+// an Ignore's verdict is read from. Caller holds seqGate.
+func (s *Service) setOperatingLocked(lifetime string) {
+	s.operatingLifetime = lifetime
+	s.operatingSeen.Store(&lifetime)
+}
+
+// operatingNow is the lifetime that operates, "" for none, for a reader that cannot
+// take seqGate: the session read, inside a slot.
+func (s *Service) operatingNow() string {
+	if p := s.operatingSeen.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // operatorCheckLocked is the rule, for a command that already holds seqGate.
@@ -143,3 +166,8 @@ func (o Operating) PickAnswerer(call string) error    { return o.s.pickAnswererA
 func (o Operating) BagAnswerer(call string) error     { return o.s.bagAnswererAs(o.who, call) }
 func (o Operating) UnbagAnswerer(call string) error   { return o.s.unbagAnswererAs(o.who, call) }
 func (o Operating) ResumeDrain() error                { return o.s.resumeDrainAs(o.who) }
+
+// IgnoreHold is the operator's Ignore on the hold named (W-0029 part 9).
+func (o Operating) IgnoreHold(req HoldIgnore) (IgnoreOutcome, error) {
+	return o.s.ignoreHoldAs(o.who, req)
+}

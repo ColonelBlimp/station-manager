@@ -384,6 +384,52 @@ func (s *Server) handleFt8CqPick(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// ft8HoldIgnoreRequest names the hold an Ignore was pressed on: the run, the hold,
+// and the held station's call, band, ADIF mode and submode, all as the ft8-qso
+// frame's run_id and held carried them (W-0029 part 9). The submode is named even
+// when it is empty, as FT8's is: the frame leaves an empty one out, and the page
+// sends it as "" (codex-334).
+type ft8HoldIgnoreRequest struct {
+	RunID   string  `json:"run_id"`
+	HoldID  int64   `json:"hold_id"`
+	Call    string  `json:"call"`
+	Band    string  `json:"band"`
+	Mode    string  `json:"mode"`
+	Submode *string `json:"submode"`
+}
+
+// ft8HoldIgnoreResponse is what the Ignore did: `bypassed` (the station is not held
+// on its next call in this run) or `declined` (the session holds a contact with it:
+// ignored for the rest of the run).
+type ft8HoldIgnoreResponse struct {
+	Outcome string `json:"outcome"`
+	Call    string `json:"call"`
+}
+
+// handleFt8CqHoldIgnore is the operator's Ignore on a repeat hold (W-0029 part 9;
+// ADR 0100 §7). Applied only to the hold named, in the run named; anything else is
+// 409 ft8_hold_stale and changes nothing. The verdict is the daemon's, from the
+// open session, and comes back in the answer so the page can say which it did.
+func (s *Server) handleFt8CqHoldIgnore(w http.ResponseWriter, r *http.Request) {
+	const op errors.Op = "api.handleFt8CqHoldIgnore"
+	var req ft8HoldIgnoreRequest
+	if !s.readJSONBody(w, r, op, &req) {
+		return
+	}
+	if req.RunID == "" || req.HoldID < 1 || req.Call == "" || req.Band == "" || req.Mode == "" || req.Submode == nil {
+		s.writeError(w, http.StatusBadRequest, "invalid_field_value",
+			"run_id, hold_id, call, band, mode and submode name the hold, and are required (submode may be empty)", op)
+		return
+	}
+	out, err := s.ft8As(r).IgnoreHold(ft8.HoldIgnore{RunID: req.RunID, HoldID: req.HoldID,
+		Call: req.Call, Band: req.Band, Mode: req.Mode, Submode: *req.Submode})
+	if err != nil {
+		s.writeFt8QsoError(w, op, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, ft8HoldIgnoreResponse{Outcome: string(out), Call: req.Call})
+}
+
 // handleFt8CqBag bags a listed caller into the pick queue (ADR 0067 slice B):
 // the operator's explicit "work this one too", honoured by the drain in bag
 // order. Same body and refusal vocabulary as cq/pick — the drawer acts on the
@@ -744,6 +790,9 @@ func (s *Server) writeFt8QsoError(w http.ResponseWriter, op errors.Op, err error
 	case stderr.Is(err, ft8.ErrAnswererNotListed):
 		s.writeError(w, http.StatusNotFound, "ft8_answerer_not_listed",
 			"that station is no longer answering your CQ — pick a listed one", op)
+	case stderr.Is(err, ft8.ErrHoldStale):
+		s.writeError(w, http.StatusConflict, "ft8_hold_stale",
+			"the hold this Ignore names is no longer the one standing; nothing was changed", op)
 	case stderr.Is(err, ft8.ErrCqContactInFlight):
 		s.writeError(w, http.StatusConflict, "ft8_cq_contact_in_flight",
 			"the run is already working a contact — finish it or press Next first", op)

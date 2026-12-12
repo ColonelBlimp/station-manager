@@ -100,6 +100,8 @@ export interface HeldRepeatPayload {
     submode?: string;
     /** Stable code; `worked_before` today. */
     reason: string;
+    /** The hold's identity (W-0029 part 9): an Ignore names it, with the frame's run_id. */
+    hold_id: number;
 }
 
 /** ft8-qso — internal/ft8.QsoStatus (the active manual-sequencer contact;
@@ -157,8 +159,11 @@ export interface QsoPayload {
     drain_paused?: boolean;
     /** A station the run is HOLDING instead of answering — already worked on this
      *  band and ADIF mode/submode (operator ruling 2026-09-13, W-0019). The
-     *  operator answers anyway (cq/pick with this call) or presses Next. */
+     *  operator answers anyway (cq/pick with this call) or Ignores it
+     *  (cq/hold/ignore, naming this hold and run_id; W-0029 part 9). */
     held?: HeldRepeatPayload;
+    /** The live run's identity, on every frame of a live run. */
+    run_id?: string;
 }
 
 /** ft8-logged — internal/ft8.LoggedQso (a completed exchange the daemon stored).
@@ -282,11 +287,20 @@ const QSO_BOOL_FIELDS = [
 ] as const;
 const QSO_NUM_FIELDS = ['repeats', 'max_repeats', 'dial_freq_mhz'] as const;
 // held is an object; its call is consumed via .trim() in the panel, so it must be a
-// string when present (the numeric/optional members are rendered with defaults).
-function isHeld(v: unknown): boolean {
+// string when present (the numeric/optional members are rendered with defaults). Its
+// hold_id is what an Ignore names, with the frame's run_id (W-0029 part 9). A hold
+// stands only in a live run and is named by a positive whole number (codex-334): a
+// frame that shows any other hold shows one no Ignore can reach.
+function isHeld(v: unknown, runId: unknown): boolean {
     return (
         v === undefined ||
-        (isPlainObject(v) && typeof v.call === 'string' && typeof v.reason === 'string')
+        (isPlainObject(v) &&
+            typeof v.call === 'string' &&
+            typeof v.reason === 'string' &&
+            Number.isInteger(v.hold_id) &&
+            (v.hold_id as number) > 0 &&
+            typeof runId === 'string' &&
+            runId !== '')
     );
 }
 const QSO_STR_FIELDS = [
@@ -305,6 +319,7 @@ const QSO_STR_FIELDS = [
     'their_section',
     'answer_mode',
     'end_reason',
+    'run_id',
 ] as const;
 function isQso(v: unknown): v is QsoPayload {
     // active is the session gate; the daemon always sends it (no omitempty), so require it — a
@@ -318,7 +333,7 @@ function isQso(v: unknown): v is QsoPayload {
         QSO_STR_FIELDS.every((k) => optStr(v[k])) &&
         (v.answerers === undefined || isArrayOf(v.answerers, isCallSnr)) &&
         (v.queue === undefined || isArrayOf(v.queue, isCallSnr)) &&
-        isHeld(v.held)
+        isHeld(v.held, v.run_id)
     );
 }
 function isLogged(v: unknown): v is LoggedPayload {

@@ -106,17 +106,22 @@ func TestRepeatHold_AnswerAnywayCommitsWithAllowDuplicate(t *testing.T) {
 	require.True(t, r.completed[1].AllowDuplicate, "an operator-chosen repeat must reach the sink as an explicit repeat")
 }
 
-// H3 — Next: the held station is excluded for the rest of the run; another,
-// unworked caller is still worked as usual.
-func TestRepeatHold_NextDeclinesTheStationForTheRun(t *testing.T) {
+// H3 — Ignore of a station the session holds a contact with: the held station is
+// excluded for the rest of the run; another, unworked caller is still worked as
+// usual. (Before W-0029 part 9 this was Next, and declined whatever the session
+// held; the let-back case is in repeathold_ignore_test.go.)
+func TestRepeatHold_IgnoreDeclinesAStationInTheSessionForTheRun(t *testing.T) {
 	r := &seqRecorder{}
 	s := newTestSeq(r)
 	workedOnly(s, "W9XYZ")
+	withSession(s).holds["W9XYZ"] = true
 	autoWorkRun(t, s, "auto_first")
 	driveTheir(s, 90, []goft8.DecodedMessage{dm("G0XYZ W9XYZ EM12", -8)})
 	require.NotNil(t, r.lastStatus().Held)
 
-	require.NoError(t, s.NextAnswerer())
+	out, err := pressIgnore(s, ignoreOf(t, r.lastStatus()))
+	require.NoError(t, err)
+	require.Equal(t, IgnoreDeclined, out)
 	require.Nil(t, r.lastStatus().Held)
 	before := len(r.sentMsgs())
 
@@ -245,4 +250,78 @@ func TestRepeatHold_SecondRepeatIsNeverAutoAnsweredWhileOneIsHeld(t *testing.T) 
 	})
 	require.NotNil(t, s.caller)
 	require.Equal(t, "DL9UW", s.caller.TheirCall, "an unworked station still goes through")
+}
+
+// codex-337, codex-338, without a bypass — a scan keeps the repeat verdict it
+// reached on a call. G4ABC is held. W9XYZ, worked before, calls twice in the slot
+// with two grids: two payloads, which the decoder does not merge. Whichever lookup
+// finds W9XYZ a repeat, the verdict holds for the whole scan, and W9XYZ is skipped
+// while G4ABC's hold stands:
+//   - found by the first lookup: the second decode is held out on it, without a
+//     second lookup that could fail and let W9XYZ through (codex-337);
+//   - found by the second, the first having failed (auto_strongest, which reads
+//     every decode before it picks): the first decode, a candidate by then, does
+//     not win (codex-338). A weaker caller that can be answered does. With no other
+//     hold standing, W9XYZ is held instead.
+//
+// Under auto_first a failed first lookup answers W9XYZ at once, as any failed
+// lookup does: that mode picks before it reads the later decodes.
+func TestRepeatHold_AScanKeepsTheVerdictItReachedOnACall(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode string
+		failRead   int  // the read of W9XYZ that fails
+		reads      int  // the reads of W9XYZ the scan makes
+		alone      bool // no other station held
+		also       []goft8.DecodedMessage
+		want       string // the contact, "" for none
+	}{
+		{name: "auto_first", mode: "auto_first", failRead: 2, reads: 1},
+		{name: "auto_strongest", mode: "auto_strongest", failRead: 2, reads: 1},
+		{name: "auto_strongest: the second lookup finds it", mode: "auto_strongest", failRead: 1, reads: 2},
+		{name: "auto_strongest: the second lookup finds it, a weaker caller wins", mode: "auto_strongest",
+			failRead: 1, reads: 2, also: []goft8.DecodedMessage{dm("7Q5MLV DL9UW JO41", -12)}, want: "DL9UW"},
+		{name: "auto_strongest: the second lookup finds it, no other hold", mode: "auto_strongest",
+			failRead: 1, reads: 2, alone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &seqRecorder{}
+			s := newTestSeq(r)
+			reads := map[string]int{}
+			s.workedBefore = func(_ context.Context, _ int64, call, _, _, _ string) (bool, error) {
+				reads[call]++
+				if call == "W9XYZ" && reads[call] == tc.failRead {
+					return false, errors.New("logbook away")
+				}
+				return call == "G4ABC" || call == "W9XYZ", nil
+			}
+			require.NoError(t, s.StartCallCq("7q5mlv", "kh78", 2700, 28.074, tc.mode, "", time.Unix(0, 0).UTC(), ""))
+			slot := []goft8.DecodedMessage{
+				dm("7Q5MLV W9XYZ EM12", -3),
+				dm("7Q5MLV W9XYZ EM13", -5), // the same caller, another grid
+			}
+			var other *HeldRepeat
+			if !tc.alone {
+				driveTheir(s, 30, []goft8.DecodedMessage{dm("7Q5MLV G4ABC IO91", -10)})
+				other = r.lastStatus().Held
+				require.NotNil(t, other, "fixture: G4ABC is held")
+				require.Equal(t, "G4ABC", other.Call, "fixture: G4ABC is held")
+				slot = append(slot, dm("7Q5MLV G4ABC IO91", -10))
+			}
+
+			driveTheir(s, 60, append(slot, tc.also...))
+
+			require.Equal(t, tc.want, contactCall(s), "W9XYZ gets no contact")
+			require.Equal(t, tc.reads, reads["W9XYZ"], "the logbook reads about W9XYZ in the scan")
+			if tc.want != "" {
+				return // the contact's commit ends the hold
+			}
+			held := s.statusForTest().Held
+			require.NotNil(t, held)
+			if tc.alone {
+				require.Equal(t, "W9XYZ", held.Call, "W9XYZ is held")
+				return
+			}
+			require.Equal(t, other.HoldID, held.HoldID, "G4ABC's hold stands")
+		})
+	}
 }

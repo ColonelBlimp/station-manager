@@ -368,3 +368,37 @@ func (s *Service) ClosedOperatingSessionsWithContext(ctx context.Context, limit 
 	}
 	return out, nil
 }
+
+// OperatingSessionHoldsQsoWithContext is the verdict an FT8 Ignore asks for (W-0029
+// part 9; ADR 0100 §7): whether the session lifetime holds is open and holds a
+// qualifying contact. A qualifying contact is a member of that session, not
+// deleted, with call, band, mode and submode exactly as given; a contact with no
+// submode has the empty one.
+//
+// The session is the open one only while lifetime holds it: the session the
+// Session panel shows the app that operates FT8 (codex-334). Before the recovery
+// answer the open session is an earlier lifetime's, and the panel shows the
+// question, so its contacts do not count until Continue makes it this lifetime's.
+// A session nobody holds is nobody's, and no lifetime ("") holds none. With no
+// session open it answers false. One snapshot; it reads and changes nothing else.
+func (s *Service) OperatingSessionHoldsQsoWithContext(ctx context.Context, lifetime, call, band, mode, submode string) (bool, error) {
+	const op errors.Op = "sqlite.Service.OperatingSessionHoldsQsoWithContext"
+	var holds bool
+	err := s.readSnapshot(ctx, op, "read whether the operating session holds the contact", func(ctx context.Context, tx *sql.Tx) error {
+		o, err := (&sessionTx{ctx: ctx, tx: tx}).open()
+		if err != nil || o == nil || lifetime == "" || o.Holder != lifetime {
+			return err
+		}
+		holds, err = models.Qsos(memberOf(o.ID),
+			models.QsoWhere.Call.EQ(call),
+			models.QsoWhere.Band.EQ(band),
+			models.QsoWhere.Mode.EQ(mode),
+			qm.Where("COALESCE(json_extract(additional_data, '$.submode'), '') = ?", submode),
+		).Exists(ctx, tx)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return holds, nil
+}

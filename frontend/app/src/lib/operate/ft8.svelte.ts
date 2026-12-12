@@ -146,6 +146,10 @@ export interface Ft8HeldRepeat {
     mode: string;
     submode: string;
     reason: string;
+    /** The hold's identity, and the run it stands in (W-0029 part 9): an Ignore
+     *  names both, so a hold that has since changed is not the one Ignored. */
+    holdId: number;
+    runId: string;
 }
 
 /** One operator_pick candidate off the ft8-qso frame — snr is our measurement of
@@ -157,7 +161,10 @@ export interface Ft8CqAnswerer {
 
 // The wire's `held` as store state; kept out of onQso so its defaults do not
 // add to that handler's branch count (observatory baseline).
-function heldFromWire(h: HeldRepeatPayload | undefined): Ft8HeldRepeat | null {
+function heldFromWire(
+    h: HeldRepeatPayload | undefined,
+    runId: string | undefined
+): Ft8HeldRepeat | null {
     if (!h) return null;
     return {
         call: h.call,
@@ -167,6 +174,8 @@ function heldFromWire(h: HeldRepeatPayload | undefined): Ft8HeldRepeat | null {
         mode: h.mode ?? '',
         submode: h.submode ?? '',
         reason: h.reason,
+        holdId: h.hold_id,
+        runId: runId ?? '',
     };
 }
 
@@ -827,7 +836,17 @@ export interface Ft8TxActions {
     /** Commit a listed answerer into an operator_pick Call-CQ run (ADR 0065) —
      *  the pile-up drawer's per-candidate Work action. */
     pickAnswerer(call: string): Promise<Ft8TxResult>;
+    /** Ignore the hold named (W-0029 part 9). The daemon answers what it did. */
+    ignoreHold(h: Ft8HeldRepeat): Promise<Ft8IgnoreResult>;
 }
+
+/** What an Ignore did (W-0029 part 9): `bypassed` — the station is not held on
+ *  its next call in this run; `declined` — the session holds a contact with it,
+ *  ignored for the rest of the run. `stale` marks a refusal because the hold
+ *  named is no longer the one standing: nothing was changed. */
+export type Ft8IgnoreResult =
+    | { ok: true; outcome: 'bypassed' | 'declined'; call: string }
+    | { ok: false; stale: boolean; message: string };
 
 let txActions: Ft8TxActions | null = null;
 
@@ -1054,6 +1073,14 @@ export function resumeDrain(): Promise<Ft8TxResult> {
  *  is confirmed by push — the ft8-qso frame the pop publishes. */
 export function pickAnswerer(call: string): Promise<Ft8TxResult> {
     return txActions ? txActions.pickAnswerer(call) : Promise.resolve(txUnavailable);
+}
+
+/** Ignore a repeat hold, naming it (W-0029 part 9). The hold's end comes back
+ *  by push, the verdict in the answer. */
+export function ignoreHold(h: Ft8HeldRepeat): Promise<Ft8IgnoreResult> {
+    return txActions
+        ? txActions.ignoreHold(h)
+        : Promise.resolve({ ok: false, stale: false, message: txUnavailable.message });
 }
 
 /** Abandon any active sequenced session. */
@@ -1340,7 +1367,7 @@ export const ft8Link: Ft8EventHandlers = {
             answerers: p.answerers ?? [],
             queue: p.queue ?? [],
             drainPaused: p.drain_paused ?? false,
-            held: heldFromWire(p.held),
+            held: heldFromWire(p.held, p.run_id),
         };
     },
 

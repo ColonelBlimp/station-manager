@@ -361,20 +361,21 @@ func TestAppAdmission_AReplacementRetiresThenPublishesEveryScope(t *testing.T) {
 // ft8Bodies is a request body, for each FT8 command route, that the handler's own
 // validation accepts, so the request reaches the scope. Keyed by the declared pattern.
 var ft8Bodies = map[string]string{
-	"POST /v1/ft8/tx/arm":        `{"armed":true}`,
-	"POST /v1/ft8/tx/send":       `{"message":"CQ G0XYZ IO91","offset_hz":1500}`,
-	"POST /v1/ft8/qso/start":     `{"their_call":"K1ABC","their_grid":"FN42","slot_utc":"2026-06-10T14:30:00Z","offset_hz":1500,"operating_freq_mhz":14.074}`,
-	"POST /v1/ft8/qso/work":      `{"their_call":"K1ABC","their_grid":"FN42","their_snr":-10,"slot_utc":"2026-06-10T14:30:00Z","offset_hz":1500,"operating_freq_mhz":14.074}`,
-	"POST /v1/ft8/qso/path":      `{"path":"long"}`,
-	"POST /v1/ft8/qso/abandon":   `{}`,
-	"POST /v1/ft8/autowork/stop": `{}`,
-	"POST /v1/ft8/qso/skip":      `{"armed":true}`,
-	"POST /v1/ft8/qso/next":      `{}`,
-	"POST /v1/ft8/cq/start":      `{"offset_hz":1500,"operating_freq_mhz":14.074}`,
-	"POST /v1/ft8/cq/pick":       `{"call":"K1ABC"}`,
-	"POST /v1/ft8/cq/bag":        `{"call":"K1ABC"}`,
-	"POST /v1/ft8/cq/unbag":      `{"call":"K1ABC"}`,
-	"POST /v1/ft8/cq/resume":     `{}`,
+	"POST /v1/ft8/tx/arm":         `{"armed":true}`,
+	"POST /v1/ft8/tx/send":        `{"message":"CQ G0XYZ IO91","offset_hz":1500}`,
+	"POST /v1/ft8/qso/start":      `{"their_call":"K1ABC","their_grid":"FN42","slot_utc":"2026-06-10T14:30:00Z","offset_hz":1500,"operating_freq_mhz":14.074}`,
+	"POST /v1/ft8/qso/work":       `{"their_call":"K1ABC","their_grid":"FN42","their_snr":-10,"slot_utc":"2026-06-10T14:30:00Z","offset_hz":1500,"operating_freq_mhz":14.074}`,
+	"POST /v1/ft8/qso/path":       `{"path":"long"}`,
+	"POST /v1/ft8/qso/abandon":    `{}`,
+	"POST /v1/ft8/autowork/stop":  `{}`,
+	"POST /v1/ft8/qso/skip":       `{"armed":true}`,
+	"POST /v1/ft8/qso/next":       `{}`,
+	"POST /v1/ft8/cq/start":       `{"offset_hz":1500,"operating_freq_mhz":14.074}`,
+	"POST /v1/ft8/cq/pick":        `{"call":"K1ABC"}`,
+	"POST /v1/ft8/cq/bag":         `{"call":"K1ABC"}`,
+	"POST /v1/ft8/cq/unbag":       `{"call":"K1ABC"}`,
+	"POST /v1/ft8/cq/resume":      `{}`,
+	"POST /v1/ft8/cq/hold/ignore": `{"run_id":"r","hold_id":1,"call":"K1ABC","band":"20m","mode":"FT8","submode":""}`,
 }
 
 const notCurrent = "app_lifetime_not_current"
@@ -402,8 +403,8 @@ func TestAppAdmission_EveryFt8CommandNeedsTheCurrentLifetime(t *testing.T) {
 			ft8Routes = append(ft8Routes, p)
 		}
 	}
-	if len(ft8Routes) != 15 {
-		t.Fatalf("%d FT8 command routes are declared; this sweep was written for 15: %v", len(ft8Routes), ft8Routes)
+	if len(ft8Routes) != 16 {
+		t.Fatalf("%d FT8 command routes are declared; this sweep was written for 16: %v", len(ft8Routes), ft8Routes)
 	}
 
 	for _, pattern := range ft8Routes {
@@ -494,6 +495,7 @@ func TestSource_Ft8CommandsAreCalledAsTheRequestsCaller(t *testing.T) {
 		"StartWorkCaller", "StartWorkCallerFd", "StartWorkCallerT4",
 		"SetExchangePath", "AbandonQso", "StopAutoWorkRun", "SetQsoSkip",
 		"NextAnswerer", "PickAnswerer", "BagAnswerer", "UnbagAnswerer", "ResumeDrain",
+		"IgnoreHold",
 	} {
 		gated[m] = true
 	}

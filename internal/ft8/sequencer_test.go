@@ -81,6 +81,7 @@ func (r *seqRecorder) transmit(msg string, off, dialMHz float64, _ uint64, onDon
 }
 
 func (r *seqRecorder) publish(st QsoStatus) {
+	probeHeld(st) // codex-334, codex-335: a hold is shown only with its run
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.statuses = append(r.statuses, st)
@@ -128,7 +129,7 @@ func newTestSeqLogged(r *seqRecorder, log logging.Logger) *Sequencer {
 			recordUnlockedPublish()
 		}
 		probe.status(st)
-		r.publish(st)
+		r.publish(st) // probes the hold (probeHeld)
 	}
 	s = newSequencer(r.transmit, publish, 0, log) // 0 → defaultSeqMaxRepeats
 	// Probed at prepareComplete as well as onComplete: many tests replace

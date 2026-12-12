@@ -8372,7 +8372,8 @@ records each request with its time and answer; no request was made to the daemon
 nothing of any contact was read. Times are CAT, the log's own.
 
 **Before the install. The section above says Claude did not check whether the app was
-closed (ruling 9); the log answers it.** The previous build (`2.0.0-alpha.5-351-gadcc553a`)
+closed (ruling 9). The daemon log shows whether the app was connected (codex-332).** The
+previous build (`2.0.0-alpha.5-351-gadcc553a`)
 had started at 06:28:34, after stopping at 18:54:57 the evening before. From then until its
 stop for the install at 06:42:06 no request reached it, and no subscriber was connected
 when it stopped. So no app was connected for the install. *Corrected 2026-12-09
@@ -8615,6 +8616,12 @@ the app left open is met by ruling 9: the app is closed before the install. Part
 guarantee holds from the first start after it, and the install's record says, from the
 daemon's log, whether the app was closed. Item 7 above (a request during the recovery
 question) still awaits Codex's review.
+
+**Note on the ruling's evidence** (2026-12-10, codex-333; the ruling's words above stand as
+given). The daemon's log shows only whether an app was connected, not whether one was closed
+(codex-331, codex-332); see the corrected part 7 and part 8 install records. For the
+2026-12-04 install it shows only that no app was connected. For the 2026-12-09 install the
+operator confirmed that the app was closed.
 
 **Item 7 reviewed** (codex-320, 2026-12-05; Codex agrees; not an operator ruling). The test
 is what the daemon would tell the app it has admitted now, not what it tells the app that
@@ -8944,7 +8951,8 @@ nothing of any contact was read. Times are CAT, the log's own. The log's last li
 08:11:41. It was read at 08:43, so nothing reached the daemon in between.
 
 **Before the install.** The section above says Claude did not check whether the app was
-closed (ruling 9); the log answers it. The previous build (`2.0.0-alpha.5-360-g0eabd17e`)
+closed (ruling 9). The daemon log shows whether the app was connected (codex-332). The
+previous build (`2.0.0-alpha.5-360-g0eabd17e`)
 had started at 07:22:02, after stopping at 16:46:39 the day before. From then until its
 stop for the install at 08:08:55, no request reached it and no subscriber connected. So
 no app was connected to the daemon for the install.
@@ -8957,7 +8965,8 @@ app open in its ordinary state would have been seen. An open app that sends noth
 possible: one left on the retired page (`desktop/src/waiting.mjs:204`), on the page of a
 malformed option, or on the waiting page of a failed discovery (`desktop/src/daemon.mjs`).
 No process check was made before the install. Whether the app was closed is unverified
-unless the operator confirms it.
+unless the operator confirms it. **The operator confirmed it** (2026-12-10, asked whether
+the app was closed for this install: "Closed").
 
 **The new daemon's start.** `2.0.0-alpha.5-366-g8e3c24c4` started at 08:09:05. The
 migrations made no change, both schemas were verified, and both listeners were up at
@@ -9198,3 +9207,328 @@ option (a), the one Claude and Codex recommended (claude-704, codex-325).
    rechecked when it is used (B2).
 
 No question of part 9 is open.
+
+### Part 9: built (2026-12-10; uncommitted when written)
+
+On the operator's word ("Let's do 3", 2026-12-10).
+
+**The daemon.**
+- **The hold has an identity.** `held.hold_id` is a counter the sequencer keeps for the
+  daemon's lifetime; it is never reused (`internal/ft8/repeathold.go`).
+- **Ignore is `POST /v1/ft8/cq/hold/ignore`** (`internal/api/handler_ft8_qso.go`). It is
+  archive- and default-guarded and goes through the operating gate.
+  - The body names `run_id`, `hold_id` and the held station's `call`, `band`, `mode` and
+    `submode`; `submode` is named even when it is empty, as FT8's is.
+  - A request missing any of them is 400 `invalid_field_value`.
+  - An Ignore that names any other run or hold is 409 `ft8_hold_stale`, and nothing
+    changes.
+  - The hold named is matched first. Only then is the moment read, with the sequencer's
+    lock held. If that hold is past the 3-minute bound then, it is let go and the Ignore
+    is refused; a stale Ignore leaves another, overdue hold to its slot.
+  - Otherwise it answers 200 `{outcome, call}`; the hold's end rides the frame.
+- **The verdict** (`Sequencer.IgnoreHold`). The sequencer asks the session through an
+  injected read (`SetSessionQso`), within the worked-before read's existing 500 ms budget.
+  The service hands the read the app lifetime that operates FT8, as it stands at each read.
+  A replacement clears it only once the outgoing run is stopped, so until then that run's
+  rechecks read the outgoing lifetime's session.
+  - A qualifying contact in the session: declined for the run.
+  - None, no session, or a failed read: a bypass.
+- **The read** is `OperatingSessionHoldsQsoWithContext`
+  (`internal/database/sqlite/operating_session_read.go`). It applies ADR 0100's predicate to
+  the live members of the open session in one snapshot, with `SUBMODE` absent read as empty,
+  and only while the asking lifetime holds that session. It is wired in
+  `cmd/smd/lifecycle_adapters.go`.
+- **The bypass** is run state beside the declined list.
+  - It is consulted where the run picks for itself (`pickAnswererLocked`).
+  - It is rechecked only when its station would win (`winsLocked`): under `auto_strongest`
+    after every candidate of the slot has been read, under `auto_first` at the first caller
+    that can be answered. A qualifying contact voids it, and the station meets the hold on
+    that answer, without a second logbook read; a failed recheck keeps it.
+  - A scan keeps the repeat verdict it reaches on a call (`answerScan`): a later decode of
+    the same call in that slot, with another grid, is held out on it without another
+    lookup. That covers a voided bypass and a logbook repeat alike (codex-337). An earlier
+    decode of the call, a candidate because its own lookup failed, does not win either
+    (codex-338).
+  - It is spent when the station's contact is committed, on each of the three commit paths:
+    first selection, the rescan after a park, and auto-work.
+  - That contact, and that contact alone, carries the explicit-repeat permission.
+  - It ends with the run.
+- **`/qso/next` no longer touches a hold.**
+- **The log** has one line for each Ignore decided or refused, and for each bypass used,
+  voided or ended with its run.
+  - A verdict carries the call, band, mode, submode, run, hold, outcome and basis, and the
+    lookup failure where there is one.
+  - A refusal carries the call, run and hold the Ignore named.
+  - A bypass's line carries the call, band, mode, submode, run and hold of the Ignore that
+    granted it, and its basis where there is one.
+- **The FT8 routes moved into `registerFt8Routes`** (`internal/api/server.go`). Adding the
+  route took `registerRoutes` below the maintainability-index floor (19 against 20), as one
+  route once took `New`. The route table is unchanged; the two functions now score 23 and 41.
+- **The HTTP reference** (`docs/v2-design/api-endpoints.md`) has the held frame's `hold_id`,
+  the route, its refusals, both guard lists and `/qso/next`'s change.
+
+**The page.**
+- **The frame.** `held` without a positive whole-number `hold_id`, or without a nonempty
+  `run_id`, is dropped as a wrong-shape frame (`ft8-sse.ts`). The store's hold carries `holdId` and
+  `runId` (`ft8.svelte.ts`).
+- **The request.** `ignoreFt8Hold` (`lib/api/ft8qso.ts`) sends the hold as the frame named
+  it. It reads only `bypassed` or `declined` as a verdict; anything else is a server
+  failure. Refusals are read as `postFt8Qso` reads them (`refusalOf`, factored out).
+- **The wiring.** `main.ts` marks only `ft8_hold_stale` as the stale refusal.
+- **The panel.** Ignore sends the hold, never Next, and says what the daemon did:
+  - the ruled words, as an info toast (C1);
+  - on a stale refusal, a warning, while the banner goes on showing the hold the frames show
+    (C2);
+  - any other refusal in the daemon's words, as an error.
+
+**Decisions made in the build, for review** (Claude's; not rulings):
+1. **The words for a stale Ignore** are Claude's: "The hold changed before Ignore reached
+   it, so nothing was ignored." C2 rules only that the page says the hold changed.
+2. **The Ignore button's tooltip, "Skip for this run", is removed.** It was wrong for a
+   bypass. No replacement is proposed; a tooltip would be the operator's words.
+3. **`hold_id` counts for the daemon's lifetime,** not within the run as P1 proposed. It is
+   never reused, so no two holds share an identity, in one run or across runs.
+4. **Ignore answers 200 with the verdict,** where the other FT8 commands answer 202 and
+   confirm by push. The frame shows only that the hold went, and C1 needs to know which
+   verdict it was.
+5. **A defect found and fixed: the rescan's permission.** When Next or the cap parked a
+   contact carrying the explicit-repeat permission (Answer anyway), the rescan's next contact
+   inherited it. The rescan now sets the permission from the bypass alone (reversion R1).
+6. **The route's success path** is proved in the FT8 package and at the page's boundary. The
+   API package has no way to make a hold, so there it proves the wiring, the refusals and
+   the validation.
+
+**Ruled 2026-12-10 (Operator, in chat):** decisions 1 and 2 are accepted as built. The stale
+words stand, and the Ignore button has no tooltip. Codex had supported both (codex-334).
+
+**Evidence** (2026-12-10, this tree):
+- **Go RED:** every new FT8, store and API test failed for its claimed reason: on the stub,
+  with the route 404, and with the sweep count at 15.
+- **Go GREEN:** `go test` over `internal/ft8` (and again with `-race`), `internal/database/sqlite`,
+  `internal/api` and `cmd/smd`; `go vet`; `gofmt` clean over the tree.
+- **Go reversions, 12, each in its own copy, each red at its claimed assertion:**
+  - R1: the rescan does not set the permission;
+  - R2: a stale check without the hold's id;
+  - R3: no recheck at use;
+  - R4: a bypass not spent by its commit;
+  - R5: Next declines the hold;
+  - R6: never declined;
+  - R7: the first selection without the permission;
+  - R8: auto-work without the permission;
+  - R9: a bypass outliving its run;
+  - R10: a failed lookup declining;
+  - S1: the read without `SUBMODE`;
+  - S2: the read not limited to the open session.
+- **Stress:** six copies of the race-built FT8 package, every core busy, `GOMAXPROCS=2`: the
+  Ignore, repeat-hold and Next tests, 100 times each; all passed.
+- **Page RED:** 18 failing for the missing request, the frame's missing identity and the
+  panel's Next.
+- **Page GREEN:** lint, format check, `svelte-check --fail-on-warnings`, and `vitest run`
+  (246 files, 3,532 tests).
+- **Page reversions, 8, each red at its claimed assertion:**
+  - F1: Ignore sends Next;
+  - F2: one word for both verdicts;
+  - F3: a stale refusal shown raw;
+  - F4: a held frame without `hold_id` accepted;
+  - F5: the hold without its run;
+  - F6: any answer read as a verdict;
+  - F7: any refusal as stale;
+  - F8: Ignore on `/qso/next`.
+- **Maintainability report:** 0 regressions, after the routes' split and the rekey of
+  `main.ts`'s submit seam (it moved from line 615 to 626).
+
+### Part 9: the review's corrections (2026-12-10, codex-334; uncommitted when written)
+
+Codex reviewed the build (codex-334) and found five defects. Each is fixed as directed for
+review findings, with a failing test first and a reversion. The record above describes the
+corrected build.
+
+1. **A delayed Ignore could act after another contact had started** (A3).
+   - The hold was released only by a run's own commits. An operator's start of a Field Day
+     or type-4 contact, while an idle auto-work run held a station, left the hold standing,
+     and its Ignore was still applied.
+   - Now `beginContactLocked`, which every start and every pick goes through, ends the hold.
+   - Ignore also checks the hold's age. A hold past the 3-minute bound is let go at the
+     Ignore, as the next slot would let it go, and the Ignore is refused.
+2. **A delayed auto-work Stop could make a live Call-CQ hold impossible to Ignore** (A2, A3).
+   - A Stop with no auto-work run armed cleared the run's identity and its hold anyway, so
+     a Call-CQ run that had replaced the auto-work run lost both.
+   - Now that Stop changes nothing.
+   - The page drops a frame that shows a hold without a nonempty `run_id`, or with a
+     `hold_id` that is not a positive whole number.
+   - Every path that ends a run also ends its hold, so the daemon never sends such a frame.
+     A probe fails any frame that shows a hold without its run (`probeHeld`, reported by
+     `TestMain`). It sits in the test publishers of every sequencer a test builds itself;
+     a sequencer a Service builds publishes to the hub and is not probed (corrected after
+     codex-335).
+3. **The session read counted the previous lifetime's contacts** (A4, A5).
+   - Before the recovery answer the open session is the earlier lifetime's, and the Session
+     panel shows the question.
+   - Now the read counts the open session only while the lifetime that operates FT8 holds
+     it. Continue makes it count; New leaves it out. A session nobody holds is nobody's.
+4. **An `auto_strongest` scan decided the bypass before it knew the winner** (B1, B2).
+   - A bypass was rechecked when its station was read, before the remaining candidates.
+   - Now it is rechecked only when its station would win: under `auto_strongest` after
+     every candidate is read, under `auto_first` at the first caller that can be answered
+     (stated for both after codex-335). A scan another caller wins decides nothing.
+   - A void winner meets the hold, and the next candidate wins.
+   - The claim in claude-715 that no start's staged permission can be pending at an
+     auto-work commit was wrong. An operator start stages it under its own lock, and the slot
+     driver does not hold `seqGate`, so it can be pending.
+     - The commit sets the permission from the bypass alone, so such a permission does not
+       reach the run's contact.
+     - The start is then refused, a contact being live, so the permission belonged to no
+       contact.
+     - A test now proves it.
+5. **The log and the references overstated what shipped** (D, E).
+   - A bypass's lines now carry the call, axis, run and hold of the Ignore that granted it.
+   - `submode` is now required in the Ignore's body, even when empty.
+   - `docs/ft8.md` no longer says Next declines a hold.
+   - The HTTP reference names the lifetime's session, the decision at the winner, the
+     age check and the no-op Stop.
+
+**Evidence** (2026-12-10, this tree):
+- **RED:** each new test failed at its claimed assertion before its fix:
+  - the operator's four Field Day and type-4 starts left the hold on the frame;
+  - an Ignore past the bound was applied;
+  - a late Stop took the CQ run's identity;
+  - an `auto_strongest` scan answered a voided bypass, and decided a bypass it did not use;
+  - the read was asked for no lifetime;
+  - the store counted an earlier lifetime's session;
+  - an Ignore without `submode` was 409 instead of 400;
+  - the page accepted a hold without a run.
+- **GREEN:**
+  - `go test` over `internal/ft8` (and again with `-race`), `internal/database/sqlite`,
+    `internal/api` and `cmd/smd`; `go vet`; `gofmt` clean.
+  - Page: lint, format check, `svelte-check --fail-on-warnings`, and `vitest run` (246
+    files, 3,533 tests).
+- **Go reversions, 13, each in its own copy, each red at its claimed assertion:**
+  - P1: a Stop with no run ends the run but not its hold (the probe names the frame);
+  - X1: only a run's commits release the hold;
+  - X2: no expiry at the Ignore;
+  - X3: a Stop with no run ends the CQ run;
+  - X4: the bypass decided in the scan;
+  - X5: the weakest wins;
+  - X6: a bypass's lines name only the call;
+  - X7: a staged permission reaches the run's contact;
+  - X8: the read asked for no lifetime;
+  - X8b: retiring leaves the read's lifetime;
+  - S3: any holder counts;
+  - S3b: an empty holder matches no lifetime;
+  - A1: `submode` optional.
+- **Page reversions, 2, each red at its claimed assertion:** F9, a hold without a run;
+  F10, any number as `hold_id`.
+- **Stress:** six copies of the race-built FT8 package, every core busy, `GOMAXPROCS=2`: the
+  Ignore, repeat-hold and Next tests, 100 times each; all passed.
+- **Maintainability report:** 0 regressions.
+
+### Part 9: the second review's corrections (2026-12-10, codex-335; uncommitted when written)
+
+Codex reviewed the corrections (codex-334's fixes, claude-716) and found two more paths that
+could answer a station that should be held, and four smaller points. Each is fixed with a
+failing test first and a reversion. The record above describes the corrected build.
+
+1. **A logbook read could overturn a repeat the session had established** (B2, B3).
+   - When a bypass's recheck found the station in the session, the bypass was voided and the
+     station was then put to the logbook again. If that read failed, the station was
+     answered.
+   - Now the session's answer is the repeat: the station is held on it, or skipped while
+     another station's hold stands, with no second read. Another caller can win.
+2. **A replacement handed the outgoing run an empty lifetime** (A4, B2).
+   - Retirement cleared the read's lifetime before it stopped the outgoing run. A slot in
+     between rechecked a bypass against no session and could use a bypass that the
+     outgoing lifetime's session voids.
+   - Now the read's lifetime is cleared after the stop. Commands see no difference: they
+     wait for the gate, which retirement holds throughout.
+3. **Ignore matched the hold after the age check** (A3).
+   - A stale Ignore could let another, overdue hold go and publish its end.
+   - Now the hold named is matched first, and a stale Ignore changes nothing.
+   - The moment was read before the sequencer's lock. An Ignore that waited behind a slot
+     was judged at the time it arrived. Now it is read under the lock.
+4. **The references.**
+   - The HTTP reference: the no-op Stop keeps its pick exception; the recheck is described
+     for both automatic modes.
+   - This record: the held-frame probe's reach is stated as it is. It now also covers the
+     lock probe's sequencers.
+
+**Evidence** (2026-12-10, this tree):
+- **RED:** each new test failed at its claimed assertion before its fix:
+  - a voided bypass's station was answered when the logbook read failed, in `auto_first`,
+    in `auto_strongest`, and while another hold stood;
+  - the recheck during a retirement read no lifetime;
+  - a stale Ignore published a frame letting another hold go;
+  - the moment was read before the lock was held.
+- **GREEN:** `go test ./internal/ft8/`, with and without `-race`; `internal/api` and
+  `cmd/smd`; `go vet ./...`; `gofmt` clean; `task docs:check`.
+- **Reversions, 6, each in its own copy, each red at its claimed assertion:**
+  - Y1: a void bypass's station put to the logbook again;
+  - Y2: retirement clears the read's lifetime before the stop;
+  - Y2b: retirement never clears it;
+  - Y3: the age check before the match;
+  - Y4: the moment read before the lock;
+  - P2: a hold frame without its run, caught in the lock probe's test. Its control, without
+    the new probe line, passes: the gap codex-335 found.
+- **Stress:** six copies of the race-built FT8 package, every core busy, `GOMAXPROCS=2`: the
+  Ignore, repeat-hold and Next tests, 100 times each; all passed.
+- **Maintainability report:** 0 regressions.
+
+### Part 9: the third review's correction (2026-12-10, codex-337; uncommitted when written)
+
+Codex reviewed the second round of corrections (claude-718). The retirement, expiry and Stop
+fixes stand. One selection path remained, and the same shape without a bypass. Both are fixed
+with a failing test first and a reversion. The record above describes the corrected build.
+
+1. **A second decode of the same caller could overturn a repeat the scan had found.**
+   - go-ft8 v0.10.0 merges duplicate decodes by their 77-bit payload. A caller sending two
+     grids in one slot sends two payloads, and both reach the pick. claude-718 had said
+     the decoder suppressed this case; it does so only for identical payloads.
+   - Under `auto_first` with another station held, the first decode of a let-back station
+     voided its bypass and was skipped. The second decode no longer had a bypass. It was put
+     to the logbook, and a failed read let the station win. Its contact ended the other
+     station's hold.
+   - The same happened without a bypass, under either automatic mode: a logbook repeat
+     skipped while another hold stood, then a second decode whose lookup failed.
+   - Now a scan keeps the repeat verdict it reaches on a call. A later decode of the call is
+     held out on it, and the logbook is not asked again.
+2. **A misleading log line.** Under `auto_strongest`, a second decode of a station the scan
+   had just held was logged as skipped while another station's hold stood. The hold was the
+   station's own. It is now treated as the held station still calling, as an excluded decode
+   of the held station is.
+
+**Evidence** (2026-12-10, this tree):
+- **RED:** the station answered after a voided bypass with another hold standing, under
+  `auto_first`; the logbook repeat answered on a failed second lookup, in both modes; the
+  misleading line, under `auto_strongest`. The other two subtests passed before the fix, as
+  traced: under `auto_first` with no other hold, and under `auto_strongest` with one.
+- **GREEN:** `go test ./internal/ft8/`, with and without `-race`.
+- **Reversions, 3, each in its own copy, each red at its claimed assertion:** the scan's
+  verdict not consulted; never recorded; the station's own hold read as another's.
+
+### Part 9: the fourth review's correction (2026-12-10, codex-338; uncommitted when written)
+
+Codex reviewed the third round (claude-719) and found the reverse order of the same case.
+It is fixed with a failing test first and a reversion.
+
+1. **A candidate read before the verdict could still win** (`auto_strongest`).
+   - That mode reads every decode before it picks. When the first decode's lookup failed,
+     it became a candidate. A second decode's lookup then found the station a repeat and
+     skipped it while another hold stood. At the pick, the first candidate had no bypass
+     and won, and its contact ended the other station's hold.
+   - Now the pick checks the scan's verdict too (`winsLocked`): a call the scan has found
+     to be a repeat does not win, whenever the verdict came. A failed lookup alone still
+     answers as usual: under `auto_first`, and under `auto_strongest` when no lookup in
+     the scan finds the repeat.
+2. **Hold lifetime.** Codex confirmed that no path releases or replaces a hold inside a pick.
+
+**Evidence** (2026-12-10, this tree):
+- **RED:** with the first lookup failing and the second finding the repeat, under
+  `auto_strongest`, the station was answered, with another hold standing and with a weaker
+  caller present. The case with no other hold was written after the fix. Reversion W1
+  shows it red.
+- **GREEN:** `go test ./internal/ft8/`, with and without `-race`.
+- **Reversions, 4, each in its own copy, each red at its claimed assertion:**
+  - W1: the pick does not check the verdict. The three reverse-order cases fail.
+  - Z1: classification does not check it. The read-count assertions fail; the pick's
+    check still keeps the station from winning.
+  - Z2: the verdict is never recorded. The station is answered.
+  - Z3: the station's own hold read as another's. The log assertion fails.

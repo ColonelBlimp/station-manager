@@ -500,7 +500,6 @@ func (s *Sequencer) earnWorkFdLocked() func(ok bool) {
 // the unlock lets a replacement session publish ACTIVE first and be overwritten by this
 // frame.
 func (s *Sequencer) commitWorkCallerLocked(c *CallerExchange, call, theirPeriod string, offsetHz, dialFreqMHz float64, now time.Time) {
-	s.repeatHold = nil // a contact commits: the operator's attention has moved on
 	s.mode = seqWorking
 	s.contact = contactFlags{}
 	// Pin the run onto the contact (contactFlags.runID doc; runidentity_test.go
@@ -616,6 +615,13 @@ func (s *Sequencer) onSlotIdleArmed(ref SlotRef, msgs []goft8.DecodedMessage, no
 		s.mu.Unlock()
 		return // armed and waiting — nobody is calling this slot (or only a held repeat)
 	}
+	// A let-back station's contact is an explicit repeat (W-0029 part 9); any
+	// other pick has no permission. Consumed by the commit. Set, not added to: an
+	// operator start stages its permission under a lock of its own before it
+	// begins, and the slot driver does not hold seqGate, so a staged permission can
+	// be pending here. That start then finds this contact live and is refused, so
+	// the permission is no contact's, and must not become this one's (codex-334).
+	s.pendingAllowDuplicate = s.spendBypassLocked(pick.TheirCall)
 	s.commitWorkCallerLocked(pick, s.autoWork.call, ref.Period, s.autoWork.offsetHz, s.autoWork.dialMHz, now)
 	theirCall := pick.TheirCall
 	// Capture the run's mode BEFORE the unlock: StopAutoWorkRun replaces the

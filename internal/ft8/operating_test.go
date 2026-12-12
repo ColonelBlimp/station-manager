@@ -67,6 +67,10 @@ func gatedCommands() []operatingCommand {
 		{"autowork stop", func(o Operating) error { return o.StopAutoWorkRun() }},
 		{"skip", func(o Operating) error { return o.SetQsoSkip(true) }},
 		{"next", func(o Operating) error { return o.NextAnswerer() }},
+		{"ignore", func(o Operating) error {
+			_, err := o.IgnoreHold(HoldIgnore{RunID: "r", HoldID: 1, Call: "K1ABC", Band: "20m", Mode: "FT8"})
+			return err
+		}},
 		{"pick", func(o Operating) error { return o.PickAnswerer("K1ABC") }},
 		{"bag", func(o Operating) error { return o.BagAnswerer("K1ABC") }},
 		{"unbag", func(o Operating) error { return o.UnbagAnswerer("K1ABC") }},
@@ -496,6 +500,7 @@ var gatedCommandMethods = []string{
 	"StartWorkCaller", "StartWorkCallerFd", "StartWorkCallerT4",
 	"SetExchangePath", "AbandonQso", "StopAutoWorkRun", "SetQsoSkip",
 	"NextAnswerer", "PickAnswerer", "BagAnswerer", "UnbagAnswerer", "ResumeDrain",
+	"IgnoreHold",
 }
 
 func recvName(e ast.Expr) string {

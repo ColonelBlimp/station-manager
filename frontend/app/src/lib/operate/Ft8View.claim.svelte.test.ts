@@ -77,6 +77,7 @@ function wireDaemon(d: Daemon, log: string[], afterDisarm?: (d: Daemon) => void)
         bagAnswerer: ok,
         unbagAnswerer: ok,
         resumeDrain: ok,
+        ignoreHold: () => Promise.resolve({ ok: false as const, stale: false, message: '' }),
         pickAnswerer: ok,
         abandon: () => {
             log.push('abandon');
@@ -261,6 +262,7 @@ describe('Ft8View — stop paths through a refused claim', () => {
             bagAnswerer: () => Promise.resolve({ ok: true, message: '' }),
             unbagAnswerer: () => Promise.resolve({ ok: true, message: '' }),
             resumeDrain: () => Promise.resolve({ ok: true, message: '' }),
+            ignoreHold: () => Promise.resolve({ ok: false as const, stale: false, message: '' }),
             pickAnswerer: () => Promise.resolve({ ok: true, message: '' }),
             abandon: () => Promise.resolve({ ok: true, message: '' }),
             skip: () => Promise.resolve({ ok: true, message: '' }),

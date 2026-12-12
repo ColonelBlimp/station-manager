@@ -63,6 +63,7 @@ function armReady(over: Partial<Ft8TxActions> = {}): Calls {
         bagAnswerer: okResult,
         unbagAnswerer: okResult,
         resumeDrain: okResult,
+        ignoreHold: () => Promise.resolve({ ok: false as const, stale: false, message: '' }),
         ...over,
     });
     rig.cat = 'connected';

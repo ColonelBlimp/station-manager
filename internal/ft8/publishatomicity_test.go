@@ -53,7 +53,8 @@ type publishLockProbe struct {
 	total    int
 }
 
-func (p *publishLockProbe) publish(QsoStatus) {
+func (p *publishLockProbe) publish(st QsoStatus) {
+	probeHeld(st) // codex-335: these frames are probed for their hold too
 	if !p.armed {
 		return
 	}
@@ -92,6 +93,24 @@ func TestOperatorCommands_PublishTheirTransitionUnderTheLock(t *testing.T) {
 		require.Zero(t, p.unlocked,
 			"the arm and its status frame must be atomic — an Abandon landing in the gap "+
 				"would publish idle first and leave this stale frame cached as the truth")
+	})
+
+	t.Run("IgnoreHold", func(t *testing.T) {
+		s, p := newProbedSeq(t)
+		workedOnly(s, "DL9UW")
+		withSession(s)
+		require.NoError(t, s.StartCallCq("7Q5MLV", "KH78", 2700, 28.074, "auto_first", "", now, ""))
+		driveTheir(s, 30, []goft8.DecodedMessage{dm("7Q5MLV DL9UW JO41", -8)})
+		st := s.statusForTest()
+		require.NotNil(t, st.Held, "fixture: a hold to Ignore")
+
+		p.armed = true
+		_, err := s.IgnoreHold(HoldIgnore{RunID: st.RunID, HoldID: st.Held.HoldID,
+			Call: st.Held.Call, Band: st.Held.Band, Mode: st.Held.Mode, Submode: st.Held.Submode}, clockAt(ourSlotAfter(30)))
+		require.NoError(t, err)
+
+		require.Positive(t, p.total, "fixture: the command must publish something to probe")
+		require.Zero(t, p.unlocked, "the hold's end is published under the lock")
 	})
 
 	t.Run("SetSkipIfSilent", func(t *testing.T) {

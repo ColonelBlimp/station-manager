@@ -1258,6 +1258,25 @@ func (s *Service) SetWorkedBefore(fn WorkedBeforeFunc) {
 	}
 }
 
+// SetSessionQso injects the session read an Ignore's verdict and a bypass's
+// recheck consult (W-0029 part 9, repeathold.go). Call before Start; nil makes
+// every lookup unknown, which lets a station back.
+func (s *Service) SetSessionQso(fn SessionQsoFunc) {
+	if s.seq != nil {
+		var read sessionRead
+		if fn != nil {
+			// The session is the one the operating lifetime holds (codex-334), as it
+			// stands at each read: none once that lifetime is retired.
+			read = func(ctx context.Context, call, band, mode, submode string) (bool, error) {
+				return fn(ctx, s.operatingNow(), call, band, mode, submode)
+			}
+		}
+		s.seq.mu.Lock()
+		s.seq.sessionQso = read
+		s.seq.mu.Unlock()
+	}
+}
+
 // SetQsoLogger injects the sink that logs a completed FT8 exchange (ADR 0029
 // step e4) — the daemon (cmd/smd) wires it to qsoservice. Called once during
 // wiring, before Start. A nil logger (e.g. tests) means completed exchanges are
@@ -1633,6 +1652,22 @@ func (s *Service) pickAnswererAs(who, call string) error {
 		return ErrNoCqPickRun
 	}
 	return s.seq.PickAnswerer(call, time.Now().UTC())
+}
+
+// IgnoreHold is the operator's Ignore on the hold named (W-0029 part 9; see the
+// Sequencer's IgnoreHold). Like NextAnswerer it does not touch the transmitter.
+// Nil sequencer → ErrHoldStale: no hold stands.
+func (s *Service) ignoreHoldAs(who string, req HoldIgnore) (IgnoreOutcome, error) {
+	const op errors.Op = "ft8.Service.IgnoreHold"
+	release, err := s.operatorGate(op, who)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	if s.seq == nil {
+		return "", ErrHoldStale
+	}
+	return s.seq.IgnoreHold(req, func() time.Time { return time.Now().UTC() })
 }
 
 // BagAnswerer moves a listed pick-run caller into the queue (ADR 0067 slice B).

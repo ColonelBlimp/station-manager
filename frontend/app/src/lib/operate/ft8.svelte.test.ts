@@ -321,6 +321,8 @@ describe('TX action wrappers', () => {
                 bagAnswerer: (c) => (calls.push(`bag:${c}`), ok),
                 unbagAnswerer: (c) => (calls.push(`unbag:${c}`), ok),
                 resumeDrain: () => (calls.push('resumeDrain'), ok),
+                ignoreHold: () =>
+                    Promise.resolve({ ok: false as const, stale: false, message: '' }),
                 skip: (a) => (calls.push(`skip:${a}`), ok),
             },
         };
@@ -422,6 +424,7 @@ describe('FT8 arm confirm-by-push (F-04)', () => {
             bagAnswerer: other,
             unbagAnswerer: other,
             resumeDrain: other,
+            ignoreHold: () => Promise.resolve({ ok: false as const, stale: false, message: '' }),
         });
         return calls;
     }
@@ -967,6 +970,7 @@ describe('TX intents wait for the profile claim (ADR 0080)', () => {
             bagAnswerer: () => Promise.resolve({ ok: true, message: '' }),
             unbagAnswerer: () => Promise.resolve({ ok: true, message: '' }),
             resumeDrain: () => Promise.resolve({ ok: true, message: '' }),
+            ignoreHold: () => Promise.resolve({ ok: false as const, stale: false, message: '' }),
             pickAnswerer: () => Promise.resolve({ ok: true, message: '' }),
             abandon: () => {
                 calls.push('abandon');
@@ -1326,11 +1330,12 @@ describe('a claim that could not reach the daemon is retried on the recovery sig
 // Repeat hold (operator ruling 2026-09-13, W-0019): the ft8-qso frame's `held`
 // names a station the run is holding instead of answering; absent = no hold.
 describe('ft8-qso held (same-band/profile repeat hold)', () => {
-    it('maps held onto the store and clears it when the frame drops it', () => {
+    it('maps held onto the store, with the hold and the run an Ignore names, and clears it when the frame drops it', () => {
         ft8Link.onQso(
             {
                 active: false,
                 auto_work_armed: true,
+                run_id: 'run-1',
                 held: {
                     call: 'ZS6BOS',
                     grid: 'KG33',
@@ -1339,6 +1344,7 @@ describe('ft8-qso held (same-band/profile repeat hold)', () => {
                     mode: 'MFSK',
                     submode: 'FT4',
                     reason: 'worked_before',
+                    hold_id: 7,
                 },
             },
             TEST_ARCHIVE
@@ -1351,6 +1357,8 @@ describe('ft8-qso held (same-band/profile repeat hold)', () => {
             mode: 'MFSK',
             submode: 'FT4',
             reason: 'worked_before',
+            holdId: 7,
+            runId: 'run-1',
         });
 
         ft8Link.onQso({ active: false, auto_work_armed: true }, TEST_ARCHIVE);
@@ -1377,6 +1385,7 @@ describe('archive-switch admission gate', () => {
             bagAnswerer: () => ok,
             unbagAnswerer: () => ok,
             resumeDrain: () => ok,
+            ignoreHold: () => Promise.resolve({ ok: false as const, stale: false, message: '' }),
             skip: () => ok,
         });
         ft8State.claimed = true;

@@ -14,6 +14,7 @@ import { claimFt8Profile } from './ft8claim';
 import {
     abandonFt8Qso,
     bagFt8Answerer,
+    ignoreFt8Hold,
     nextFt8Answerer,
     pickFt8CqAnswerer,
     resumeFt8Drain,
@@ -77,6 +78,18 @@ const guarded: [string, () => Promise<unknown>][] = [
     ['ft8 bag', () => bagFt8Answerer('K1ABC')],
     ['ft8 resume', () => resumeFt8Drain()],
     ['ft8 next', () => nextFt8Answerer()],
+    [
+        'ft8 hold ignore',
+        () =>
+            ignoreFt8Hold({
+                runId: 'r',
+                holdId: 1,
+                call: 'K1ABC',
+                band: '20m',
+                mode: 'FT8',
+                submode: '',
+            }),
+    ],
     ['ft8 skip off', () => skipFt8Qso(false)],
 ];
 

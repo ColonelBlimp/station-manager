@@ -239,6 +239,10 @@ type Service struct {
 	// lifetime that may operate FT8, "" for none; guarded by seqGate, the gate a
 	// replacement takes.
 	operatingLifetime string
+	// operatingSeen is operatingLifetime as the session read sees it (W-0029 part 9;
+	// codex-334). The read runs inside a slot under the sequencer's lock, where
+	// seqGate is not taken, so it reads this copy, written with operatingLifetime.
+	operatingSeen atomic.Pointer[string]
 
 	// Presence in the scope (presence.go; W-0027 C4b): which app lifetimes have this
 	// scope's event stream open, and the grace for the one holding the arm. Used only

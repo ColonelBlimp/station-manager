@@ -94,6 +94,7 @@ import {
     skipFt8Qso,
     nextFt8Answerer,
     pickFt8CqAnswerer,
+    ignoreFt8Hold,
     type Ft8QsoOutcome,
 } from './lib/api/ft8qso';
 import { toasts } from './lib/ui/toasts.svelte';
@@ -208,6 +209,16 @@ setFt8TxActions({
     unbagAnswerer: (call) => unbagFt8Answerer(call).then(toTxResult),
     resumeDrain: () => resumeFt8Drain().then(toTxResult),
     pickAnswerer: (call) => pickFt8CqAnswerer(call).then(toTxResult),
+    ignoreHold: (h) =>
+        ignoreFt8Hold(h).then((o) =>
+            o.kind === 'ok'
+                ? { ok: true, outcome: o.outcome, call: o.call }
+                : {
+                      ok: false,
+                      stale: o.kind === 'validation' && o.code === 'ft8_hold_stale',
+                      message: o.message,
+                  }
+        ),
 });
 
 // Session-ended sink (ft8-qso, terminal frame with a reason): the daemon ends a

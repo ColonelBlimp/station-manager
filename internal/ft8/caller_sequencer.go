@@ -170,7 +170,9 @@ func (s *Sequencer) onSlotCalling(ref SlotRef, msgs []goft8.DecodedMessage, now 
 		if resendRR73 == "" && s.answerMode != types.Ft8CallerAnswerOperatorPick {
 			s.expireRepeatHoldLocked(now)
 			if pick, text := s.pickAnswererLocked(msgs, ref.Period, now); pick != nil {
+				bypassed := s.spendBypassLocked(pick.TheirCall)
 				s.commitCqContactLocked(pick, now)
+				s.contact.allowDuplicate = bypassed // a let-back station's contact is an explicit repeat
 				heard = text
 				advanced = true
 			}
@@ -657,77 +659,182 @@ func (s *Sequencer) pickAnswererLocked(msgs []goft8.DecodedMessage, period strin
 	if s.mode == seqIdle {
 		dialMHz = s.autoWork.dialMHz
 	}
-	var pick *CallerExchange
-	var pickText string
-	var pickSnr int
+	sc := &answerScan{band: dialBand(dialMHz), period: period, now: now}
+	var found []answerCandidate
 	for _, m := range msgs {
-		pm := parseMessage(m.Text)
-		if pm.kind != msgGrid || pm.to != s.ourCall {
-			continue
-		}
-		c := NewCallerExchange(s.ourCall, pm.from, pm.grid, m.SNR)
-		if slices.Contains(s.stalledCalls, c.TheirCall) {
-			// Finding 5: each exclusion skip names the call and WHICH
-			// mechanism held it out — the unencodable skip below already
-			// agreed "why we did not answer" deserves a line.
-			s.log.InfoWith().Str("answerer", c.TheirCall).
-				Str("reason", "stalled_this_round").
-				Msg("ft8 seq: skipping answerer — excluded")
-			continue // already tried-and-stalled this CQ round — don't re-lock onto it
-		}
-		if s.inStallCooloffLocked(c.TheirCall, now) {
-			s.log.InfoWith().Str("answerer", c.TheirCall).
-				Str("reason", "stall_cooloff").
-				Msg("ft8 seq: skipping answerer — excluded")
-			continue // stalled a work-a-caller ladder moments ago — let them settle
-		}
-		// Repeat hold (repeathold.go): a declined repeat stays out for the run; the
-		// held station is refreshed (still calling) and skipped; an unheld repeat
-		// opens the hold — announced, not answered — and the scan moves on so the
-		// run keeps working everyone else.
-		if slices.Contains(s.declinedRepeats, c.TheirCall) {
-			s.log.InfoWith().Str("answerer", c.TheirCall).
-				Str("reason", "declined_repeat").
-				Msg("ft8 seq: skipping answerer — excluded")
-			continue
-		}
-		if h := s.repeatHold; h != nil && h.Call == c.TheirCall {
-			h.lastHeard = now
-			continue
-		}
-		// Every candidate is classified, hold or no hold (codex 76e28cb7 P1: a
-		// lookup gated on "no hold yet" let a SECOND repeat through to selection).
-		// One hold at a time: a further repeat is skipped this slot and gets its
-		// own hold once the first resolves.
-		if worked, band := s.isWorkedRepeatLocked(c.TheirCall, dialMHz); worked {
-			if s.repeatHold == nil {
-				s.holdRepeatLocked(&c, band, period, now)
-			} else {
-				s.log.InfoWith().Str("answerer", c.TheirCall).
-					Str("reason", "repeat_while_another_held").
-					Msg("ft8 seq: skipping answerer — excluded")
-			}
-			continue
-		}
-		reply, ok := c.TxMessage()
+		c, ok := s.answerCandidateLocked(m, sc)
 		if !ok {
 			continue
 		}
-		if _, err := goft8.EncodeStandardMessage(reply); err != nil {
-			s.log.InfoWith().Str("answerer", pm.from).
-				Msg("ft8 seq: skipping answerer — our reply does not encode (compound/portable call?)")
+		if !strongest {
+			// auto_first: the first answerable caller wins, unless its bypass is
+			// void and it meets the hold; then the scan goes on.
+			if s.winsLocked(&c, sc) {
+				return &c.ex, c.text
+			}
 			continue
 		}
-		if pick == nil || (strongest && m.SNR > pickSnr) {
-			pick = &c
-			pickText = m.Text
-			pickSnr = m.SNR
-		}
-		if !strongest {
-			break // auto_first: the first encodable answerer wins
+		found = append(found, c)
+	}
+	// auto_strongest: the highest SNR wins, the first heard of equals (a stable
+	// sort keeps decode order), and a void bypass passes the win down.
+	slices.SortStableFunc(found, func(a, b answerCandidate) int { return b.snr - a.snr })
+	for i := range found {
+		if s.winsLocked(&found[i], sc) {
+			return &found[i].ex, found[i].text
 		}
 	}
-	return pick, pickText
+	return nil, ""
+}
+
+// answerScan is one slot's selection, decided on one band at one instant. repeats
+// are the calls it has held out as repeats, and that verdict holds for the rest of
+// the scan: a later decode of the same call is held out on it, without a second
+// lookup (codex-337). One caller can be decoded twice in a slot: another grid is
+// another payload, which the decoder does not merge. A second lookup that failed
+// would let through a station the scan had found to be a repeat.
+type answerScan struct {
+	band    string
+	period  string
+	now     time.Time
+	repeats []string
+}
+
+// answerCandidate is a caller the scan found answerable: its exchange, its decode,
+// and whether it is a station Ignore let back, whose bypass is decided only if it
+// would win (winsLocked).
+type answerCandidate struct {
+	ex     CallerExchange
+	text   string
+	snr    int
+	bypass bool
+}
+
+// answerCandidateLocked reads one decode for the scan: an answer to our CQ that is
+// not excluded, not held, and whose reply encodes. Caller holds s.mu.
+func (s *Sequencer) answerCandidateLocked(m goft8.DecodedMessage, sc *answerScan) (answerCandidate, bool) {
+	pm := parseMessage(m.Text)
+	if pm.kind != msgGrid || pm.to != s.ourCall {
+		return answerCandidate{}, false
+	}
+	c := NewCallerExchange(s.ourCall, pm.from, pm.grid, m.SNR)
+	if s.excludedAnswererLocked(c.TheirCall, sc.now) {
+		return answerCandidate{}, false
+	}
+	if slices.Contains(sc.repeats, c.TheirCall) {
+		s.holdOrSkipLocked(&c, sc) // a repeat earlier in this scan: the verdict stands
+		return answerCandidate{}, false
+	}
+	// A station Ignore let back (W-0029 part 9) is a candidate as any caller is,
+	// without a hold, in the run's own order. Its bypass is not decided here: only
+	// when it would win, after every candidate has been read (winsLocked), so a scan
+	// another caller wins leaves it standing (codex-334).
+	//
+	// Every other candidate is classified, hold or no hold (codex 76e28cb7 P1: a
+	// lookup gated on "no hold yet" let a SECOND repeat through to selection).
+	// One hold at a time: a further repeat is skipped this slot and gets its
+	// own hold once the first resolves.
+	bypass := s.bypassIndexLocked(c.TheirCall) >= 0
+	if !bypass && s.heldAsRepeatLocked(&c, sc) {
+		return answerCandidate{}, false
+	}
+	reply, ok := c.TxMessage()
+	if !ok {
+		return answerCandidate{}, false
+	}
+	if _, err := goft8.EncodeStandardMessage(reply); err != nil {
+		s.log.InfoWith().Str("answerer", pm.from).
+			Msg("ft8 seq: skipping answerer — our reply does not encode (compound/portable call?)")
+		return answerCandidate{}, false
+	}
+	return answerCandidate{ex: c, text: m.Text, snr: m.SNR, bypass: bypass}, true
+}
+
+// excludedAnswererLocked reports whether the scan must pass a caller by: stalled
+// this round, cooling off, declined, or the station held now (whose hold it
+// refreshes: still calling). Each exclusion is logged with its mechanism. Caller
+// holds s.mu.
+func (s *Sequencer) excludedAnswererLocked(call string, now time.Time) bool {
+	if slices.Contains(s.stalledCalls, call) {
+		// Finding 5: each exclusion skip names the call and WHICH
+		// mechanism held it out — the unencodable skip already
+		// agreed "why we did not answer" deserves a line.
+		s.log.InfoWith().Str("answerer", call).
+			Str("reason", "stalled_this_round").
+			Msg("ft8 seq: skipping answerer — excluded")
+		return true // already tried-and-stalled this CQ round — don't re-lock onto it
+	}
+	if s.inStallCooloffLocked(call, now) {
+		s.log.InfoWith().Str("answerer", call).
+			Str("reason", "stall_cooloff").
+			Msg("ft8 seq: skipping answerer — excluded")
+		return true // stalled a work-a-caller ladder moments ago — let them settle
+	}
+	// Repeat hold (repeathold.go): a declined repeat stays out for the run; the
+	// held station is refreshed (still calling) and skipped.
+	if slices.Contains(s.declinedRepeats, call) {
+		s.log.InfoWith().Str("answerer", call).
+			Str("reason", "declined_repeat").
+			Msg("ft8 seq: skipping answerer — excluded")
+		return true
+	}
+	if h := s.repeatHold; h != nil && h.Call == call {
+		h.lastHeard = now
+		return true
+	}
+	return false
+}
+
+// winsLocked settles a candidate the run would pick. A call the scan has found to
+// be a repeat does not win, whenever it was found: under auto_strongest a decode can
+// be a candidate, its lookup having failed, before a later decode of the call is
+// found to be a repeat (codex-338). Of the rest, one without a bypass wins. One
+// with a bypass is rechecked now (bypassStandsLocked): the bypass stands and it
+// wins; or the session holds a qualifying contact with the station, which voids the
+// bypass and makes the station a repeat on the run's band and profile. It meets the
+// hold as any repeat on that answer, and passes the win on. The logbook is not asked
+// again: a logbook read that failed then would overturn a repeat the session has
+// just established (codex-335). Caller holds s.mu.
+func (s *Sequencer) winsLocked(c *answerCandidate, sc *answerScan) bool {
+	if slices.Contains(sc.repeats, c.ex.TheirCall) {
+		s.holdOrSkipLocked(&c.ex, sc)
+		return false
+	}
+	if !c.bypass || s.bypassStandsLocked(c.ex.TheirCall, sc.band) {
+		return true
+	}
+	s.holdOrSkipLocked(&c.ex, sc)
+	return false
+}
+
+// heldAsRepeatLocked asks whether c is a same-band/profile repeat and, if so, holds
+// it out of this scan (holdOrSkipLocked). Caller holds s.mu.
+func (s *Sequencer) heldAsRepeatLocked(c *CallerExchange, sc *answerScan) bool {
+	if !s.isWorkedRepeatLocked(c.TheirCall, sc.band) {
+		return false
+	}
+	s.holdOrSkipLocked(c, sc)
+	return true
+}
+
+// holdOrSkipLocked holds a repeat out of the scan and records the verdict for the
+// rest of it: it opens the hold on c; or c is the station held already, still
+// calling; or, while another station's hold stands, it skips c this slot. Caller
+// holds s.mu.
+func (s *Sequencer) holdOrSkipLocked(c *CallerExchange, sc *answerScan) {
+	if !slices.Contains(sc.repeats, c.TheirCall) {
+		sc.repeats = append(sc.repeats, c.TheirCall)
+	}
+	switch h := s.repeatHold; {
+	case h == nil:
+		s.holdRepeatLocked(c, sc.band, sc.period, sc.now)
+	case h.Call == c.TheirCall:
+		h.lastHeard = sc.now
+	default:
+		s.log.InfoWith().Str("answerer", c.TheirCall).
+			Str("reason", "repeat_while_another_held").
+			Msg("ft8 seq: skipping answerer — excluded")
+	}
 }
 
 // confirmResendLimit bounds how many times a completed Call-CQ contact will re-send
@@ -923,9 +1030,11 @@ func (s *Sequencer) parkAnswererLocked(msgs []goft8.DecodedMessage, now time.Tim
 	s.caller = nil
 	s.contact.repeats = 0
 	if pick, _ := s.pickAnswererLocked(msgs, s.theirPeriod, now); pick != nil {
-		s.repeatHold = nil // a contact commits: the operator's attention has moved on
 		s.caller = pick
 		s.beginContactLocked(now)
+		// Set, not left: the parked contact's permission (Answer anyway, or a
+		// bypass) is that contact's alone and must not pass to its replacement.
+		s.contact.allowDuplicate = s.spendBypassLocked(pick.TheirCall)
 		// Count the rung we are about to transmit. The replacement is handed straight
 		// to this slot's transmit, but we are already INSIDE the switch that would
 		// normally do the increment — leaving it at 0 gave the replacement one extra
@@ -956,7 +1065,6 @@ func (s *Sequencer) parkAnswererLocked(msgs []goft8.DecodedMessage, now time.Tim
 // cannot be present in two of them and missing from the third. Caller holds
 // s.mu; the CQ session's mode stays seqCalling throughout.
 func (s *Sequencer) commitCqContactLocked(c *CallerExchange, now time.Time) {
-	s.repeatHold = nil // a contact commits: the operator's attention has moved on
 	s.contact.allowDuplicate = false
 	s.caller = c
 	s.beginContactLocked(now)

@@ -585,9 +585,15 @@ type Sequencer struct {
 	// repeatHold / declinedRepeats / workedBefore — the same-band/profile repeat
 	// hold (repeathold.go): one station held out of selection until the operator
 	// decides, the stations they declined this run, and the injected logbook view.
+	// repeatBypass / sessionQso / holdSeq (W-0029 part 9): the stations Ignore let
+	// back this run, the injected session read that decides it, and the counter
+	// that names each hold (never reset, so no hold's identity is reused).
 	repeatHold      *repeatHold
 	declinedRepeats []string
 	workedBefore    WorkedBeforeFunc
+	repeatBypass    []repeatBypass
+	sessionQso      sessionRead
+	holdSeq         int64
 	// stallCooloff excludes a station from selection until the recorded instant,
 	// after a WORK-A-CALLER contact stalled at the repeat cap. Separate from
 	// stalledCalls because the two have opposite lifetimes: stalledCalls is a
@@ -1214,14 +1220,10 @@ func (s *Sequencer) statusForTest() QsoStatus {
 // CQ. Specified in nextanswerer_test.go.
 func (s *Sequencer) NextAnswerer() error {
 	s.mu.Lock()
-	// A held repeat takes Next first: decline the station for the run and carry
-	// on. The run itself was never paused, so there is nothing else to move.
-	if s.repeatHold != nil {
-		s.declineRepeatLocked()
-		s.publish(s.statusLocked())
-		s.mu.Unlock()
-		return nil
-	}
+	// Next never touches a repeat hold: Ignore is its own command, naming the
+	// hold (IgnoreHold, W-0029 part 9). A Next that once meant Ignore, sent while
+	// a hold stands, declines nothing.
+	//
 	// A CQ run that is merely CALLING has no contact to move on from, and neither
 	// does an answer/work session (whose Next is skip). Both are ErrNoAnswerer rather
 	// than ErrNoActiveQso: a Call-CQ run IS active.
@@ -1621,30 +1623,33 @@ func (s *Sequencer) StopAutoWorkRun() {
 		s.log.InfoWith().Msg("ft8 seq: pick-queue drain paused (operator stop)")
 		return
 	}
+	// No auto-work run armed: nothing to stop, and nothing changes. The run that is
+	// live, if any, is not this Stop's: a Stop meant for an auto-work run that a
+	// Call CQ has since replaced must leave the CQ run its identity and its hold
+	// (codex-334), or the hold could never be Ignored.
+	if !s.autoWork.armed {
+		s.mu.Unlock()
+		return
+	}
 	s.resetRepeatStateLocked()
-	hadRun := s.autoWork.armed
 	s.autoWork = autoWorkState{}
 	s.clearPickQueueLocked()
 	// An auto run's Stop ENDS the run (only pick pauses, above), so its
 	// identity ends with it (runidentity_test.go RI5).
 	s.endRunLocked()
-	if hadRun {
-		if s.mode != seqIdle {
-			// A contact is live: its own status frame carries the cleared flag.
-			s.publish(s.statusLocked())
-		} else {
-			// Idle-and-armed — the V2 shape: the indicator must go out even though
-			// no session frame would otherwise move. Empty reason deliberately:
-			// this is an operator action on the RUN, not a session end. (A late
-			// subscriber loses the previous terminal's end_reason; acceptable —
-			// the operator who clicked is present and the reason was shown.)
-			s.publish(s.terminalStatusLocked(""))
-		}
+	if s.mode != seqIdle {
+		// A contact is live: its own status frame carries the cleared flag.
+		s.publish(s.statusLocked())
+	} else {
+		// Idle-and-armed — the V2 shape: the indicator must go out even though
+		// no session frame would otherwise move. Empty reason deliberately:
+		// this is an operator action on the RUN, not a session end. (A late
+		// subscriber loses the previous terminal's end_reason; acceptable —
+		// the operator who clicked is present and the reason was shown.)
+		s.publish(s.terminalStatusLocked(""))
 	}
 	s.mu.Unlock()
-	if hadRun {
-		s.log.InfoWith().Msg("ft8 seq: auto-work run stopped (operator)")
-	}
+	s.log.InfoWith().Msg("ft8 seq: auto-work run stopped (operator)")
 }
 
 // OnSlot is the per-slot driver, called by the decode loop once each completed slot.
@@ -2204,9 +2209,15 @@ func (s *Sequencer) fireOpening(now time.Time) {
 // it — an operator start in any mode, a Call-CQ pick, a replacement answerer,
 // an automatic next partner — after resetting contactFlags where the path does
 // so. The identity is new each time, including for a later contact with the
-// same station, so nothing tied to one contact can serve another. Caller holds
-// s.mu.
+// same station, so nothing tied to one contact can serve another.
+//
+// It also ends a repeat hold (repeathold.go): a contact commits, so the operator's
+// attention has moved on. Here rather than at each commit, because an operator's
+// start of any kind, Field Day and type 4 included, begins a contact while an idle
+// auto-work run can hold a station, and a hold left standing through it could
+// still be Ignored (codex-334). Every path publishes after this. Caller holds s.mu.
 func (s *Sequencer) beginContactLocked(now time.Time) {
+	s.repeatHold = nil
 	s.startedAt = now.UTC()
 	s.contactSeq++
 	s.contact.id = s.contactSeq

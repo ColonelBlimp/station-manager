@@ -451,13 +451,18 @@ CAT-live re-tune is opt-out** via the daemon config `restore_rig_on_mode_switch`
   ZS6BOS twice per band): before an auto mode answers a station, the run asks "worked on this band
   and ADIF mode/submode in this logbook?" through an injected read (`ft8/repeathold.go`), and a
   repeat is **held** — announced on the `ft8-qso` frame as `held` and in the Operate panel with
-  **Answer anyway** / **Ignore** (the daemon's Next intent; ignored for the rest of the run) — never
-  auto-answered and never auto-skipped; doing nothing never answers them either (the hold clears when
-  another contact commits, after 3 min of silence, or with the run, and a station still calling is
-  held again). The run carries on
+  **Answer anyway** / **Ignore** — never auto-answered and never auto-skipped; doing nothing never
+  answers them either (the hold clears when another contact commits, after 3 min of silence, or with
+  the run, and a station still calling is held again). **Ignore** (W-0029 part 9;
+  `POST /v1/ft8/cq/hold/ignore`, naming the run and the hold) asks the operating session the Session
+  panel shows: a station it holds a contact with on that band and mode is ignored for the rest of
+  the run; any other is let back, and answered directly, without a hold, if it calls again in the
+  run. Next does not touch a hold. The run carries on
   around the hold (the CQ keeps going; other callers are worked); the hold ends on the operator's
   choice, when a contact commits, when the station falls silent past the 3-min staleness bound,
-  or when the run ends. A failed or unknown lookup answers as usual.
+  or when the run ends. A failed or unknown lookup answers as usual. A station found to be a repeat
+  stays one for that whole slot's pick: a second decode of it, with another grid, is not looked up
+  again, and an earlier decode of it whose own lookup failed does not win either.
 - **Clear Offsets** — the daemon's ranked clear base offsets, shown
   frequency-sorted with **★** marking the daemon's top pick. **Click a chip to
   select it as the TX base offset**; the selected chip is marked with a **darker
@@ -874,8 +879,8 @@ forgotten, so a partner who heard none of our `RR73`s and later restarts with a 
 answer is heard as a fresh answerer. Since 2026-09-13 that restart is no longer worked
 automatically: the logged contact makes them a same-band/profile repeat, so the run
 **holds** them (see the repeat hold above) and the operator decides — Answer anyway
-gives a partner who never got the roger their contact; Next declines a station that
-merely wants a second row. The residual defect of a second ROW, when the operator does
+gives a partner who never got the roger their contact; Ignore keeps out a station the
+session already holds a contact with, which merely wants a second row. The residual defect of a second ROW, when the operator does
 answer, is duplicate detection/merge at log level, unchanged.
 
 *Known cosmetic gap:* during a re-send slot the ladder still reads `calling-cq`

@@ -217,6 +217,43 @@ describe('openFt8Events — wrong-shape frames are dropped (F-03)', () => {
         ).not.toHaveBeenCalled();
     });
 
+    // W-0029 part 9: an Ignore names the hold and the run, so a hold the page cannot
+    // name is not drawn as one it can Ignore.
+    it('drops ft8-qso whose held has no hold_id, or whose run_id is not a string', () => {
+        const held =
+            '"held":{"call":"JE1TRF","snr":-12,"band":"12m","mode":"FT8","reason":"worked_before"';
+        expect(
+            emit('ft8-qso', `{"active":true,"run_id":"r",${held}}}`).onQso
+        ).not.toHaveBeenCalled();
+        expect(
+            emit('ft8-qso', `{"active":true,"run_id":"r",${held},"hold_id":"7"}}`).onQso
+        ).not.toHaveBeenCalled();
+        expect(
+            emit('ft8-qso', `{"active":true,"run_id":7,${held},"hold_id":7}}`).onQso
+        ).not.toHaveBeenCalled();
+        expect(
+            emit('ft8-qso', `{"active":true,"run_id":"r",${held},"hold_id":7}}`).onQso
+        ).toHaveBeenCalled();
+    });
+
+    // codex-334: a hold stands only in a live run, and is named by a positive whole
+    // number. A frame that shows a hold without a run, or with any other hold_id,
+    // names a hold no Ignore can reach.
+    it('drops ft8-qso whose held stands with no run_id, or whose hold_id is not a positive integer', () => {
+        const held =
+            '"held":{"call":"JE1TRF","snr":-12,"band":"12m","mode":"FT8","reason":"worked_before"';
+        for (const frame of [
+            `{"active":true,${held},"hold_id":7}}`,
+            `{"active":true,"run_id":"",${held},"hold_id":7}}`,
+            `{"active":true,"run_id":"r",${held},"hold_id":0}}`,
+            `{"active":true,"run_id":"r",${held},"hold_id":-3}}`,
+            `{"active":true,"run_id":"r",${held},"hold_id":1.5}}`,
+        ]) {
+            expect(emit('ft8-qso', frame).onQso, frame).not.toHaveBeenCalled();
+        }
+        expect(emit('ft8-qso', '{"active":true}').onQso, 'no hold, no run').toHaveBeenCalled();
+    });
+
     it('drops ft8-audio-level with a non-numeric level (TX stand-down safety)', () => {
         expect(
             emit('ft8-audio-level', '{"peak_dbfs":"x","rms_dbfs":0}').onAudioLevel
