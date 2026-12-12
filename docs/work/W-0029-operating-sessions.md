@@ -9532,3 +9532,28 @@ It is fixed with a failing test first and a reversion.
     check still keeps the station from winning.
   - Z2: the verdict is never recorded. The station is answered.
   - Z3: the station's own hold read as another's. The log assertion fails.
+
+### Part 9: the commit review's finding (2026-12-12, after `27f5ab1a`; uncommitted when written)
+
+Part 9 was committed as `27f5ab1a` on the operator's word ("run local ci, then commit",
+2026-12-12) after `task ci:local` passed. It was not pushed. The automatic review of that
+commit found one P2, fixed with a failing test first and a reversion.
+
+1. **A press begun on one hold's buttons could act on the hold that replaced it.**
+   - The hold block was not keyed. When a frame replaced one hold with another directly,
+     as a reconnect's replay can, the same buttons stayed, and their handlers read the hold
+     at the click. A press begun while ZS6BOS was shown could Ignore, or Answer anyway,
+     the station that replaced it.
+   - Answer anyway had the same shape before part 9 (W-0019).
+   - Now the block is keyed by run and hold (`Ft8Operate.svelte`): a new hold gets new
+     buttons, and a press begun on the old ones does nothing.
+
+**Evidence** (2026-12-12, this tree):
+- **RED:** `Ft8Operate.svelte.test.ts`, "%s pressed as the hold is replaced acts on neither
+  hold", for both buttons: the click on the element the press began on acted on JE1TRF.
+  The test models the press by keeping that element. It does not model the browser's
+  choice of click target once the element is replaced.
+- **GREEN:** the panel's 24 tests; the SPA's lint, format check, `svelte-check
+  --fail-on-warnings` and all 3,535 tests.
+- **Reversion,** in a temporary copy of the SPA: a constant key. Both tests fail at the
+  claimed assertion.

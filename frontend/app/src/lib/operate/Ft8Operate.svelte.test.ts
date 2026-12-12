@@ -511,6 +511,55 @@ describe('Ft8Operate repeat hold', () => {
         expect(toastsState.items.map((t) => t.message)).toEqual(['FT transmit is unavailable.']);
     });
 
+    // The review of 27f5ab1a (P2): a press begun on one hold's buttons never acts on
+    // the hold that replaces it. A frame can replace one hold with another directly (a
+    // reconnect's replay shows only the latest), and the hold's handlers read the hold
+    // at the click. The press is modelled by keeping the element it began on: a click
+    // there after the replacement does nothing, and the new hold's own button acts on
+    // the new hold.
+    it.each(['Answer anyway', 'Ignore'] as const)(
+        '%s pressed as the hold is replaced acts on neither hold',
+        async (name) => {
+            const acted: string[] = [];
+            armReady({
+                pickAnswerer: (call) => {
+                    acted.push(call);
+                    return okResult();
+                },
+                ignoreHold: (h) => {
+                    acted.push(`${h.call} hold ${h.holdId}`);
+                    return Promise.resolve({ ok: true, outcome: 'bypassed', call: h.call });
+                },
+            });
+            hold();
+            render(Ft8Operate);
+            flushSync();
+            const pressed = screen.getByRole('button', { name });
+
+            ft8State.qso.held = {
+                call: 'JE1TRF',
+                grid: 'PM95',
+                snr: -12,
+                band: '20m',
+                mode: 'MFSK',
+                submode: 'FT4',
+                reason: 'worked_before',
+                holdId: 8,
+                runId: 'run-1',
+            };
+            flushSync();
+            expect(screen.getByRole('status', { name: 'Repeat held' })).toHaveTextContent('JE1TRF');
+
+            await fireEvent.click(pressed);
+            await flush();
+            expect(acted).toEqual([]);
+
+            await fireEvent.click(screen.getByRole('button', { name }));
+            await flush();
+            expect(acted).toEqual([name === 'Ignore' ? 'JE1TRF hold 8' : 'JE1TRF']);
+        }
+    );
+
     it('shows nothing when no station is held', () => {
         armReady();
         ft8State.qso.autoWorkArmed = true;
