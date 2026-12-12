@@ -9597,3 +9597,60 @@ request to the station's daemon.
 
 **Not yet seen at the station:** an Ignore of a held station, either verdict, and a station
 let back being answered without a hold.
+
+### Part 9 at the station: the first operating session (2026-12-12; uncommitted when written)
+
+The operator operated FT8 on 10 m with alpha.5.371 from 09:42 to 13:38 CAT and asked Claude to
+watch `smd.log` meanwhile. Read from `smd.log` and, read-only, the log database; no request was
+made to the station's daemon. The operator asked for this record: **"record the station session
+in W-0029"**.
+
+**The session.**
+- 09:42:23 the desktop app's FT8 stream connected and capture started. 09:45:15 TX armed
+  (`DATA-U`).
+- 09:48:57 a Call-CQ run started: `auto_first`, offset 2850 Hz, CQ in even slots.
+- 13:35:25 the operator abandoned the run, and at 13:35:27 answered KG6DX's CQ (logged 13:37:13).
+- 13:38:16 the session email went, with one attachment; the ADIF was also archived locally.
+  13:38:29 the operator disarmed TX. 13:38:36 the app's confirmed exit
+  (`POST /v1/operating-session/exit`, 200); its streams closed, and capture was released at
+  13:38:41.
+- 200 contacts with 200 different stations, all 10 m FT8, `time_on` 07:49:30 to 11:35:27 UTC.
+  After the session, every one was uploaded to SM Cloud, QRZ and ClubLog. SM Cloud, unreachable
+  at the install, answered during the session.
+
+**Part 9 at work.** Two repeat holds, both in the run (`run_id` ending `923f5`):
+- 11:13:30.165, `hold_id` 1: IU8LPE, last worked 2026-11-05 on 10 m FT8.
+- 12:25:30.218, `hold_id` 2: PD3JAG, worked in this session at 11:53:43. At 11:54:00 PD3JAG was
+  still asking after our RR73, and the daemon re-sent it.
+- Each time, the same slot's pick, logged in the same millisecond, committed the run to another
+  caller (YU1BV; DD7NT). A contact's start ends a repeat hold (`beginContactLocked`,
+  `internal/ft8/sequencer.go`; nothing is logged), so each hold ended as it opened. The page was
+  sent the hold (`holdRepeatLocked` publishes it) and then, in that slot, a status without it.
+  What the page showed was not observed. Claude's reports during the session said both holds
+  stayed open; they did not.
+- This predates part 9: before `27f5ab1a`, `caller_sequencer.go` also cleared the hold at each
+  commit ("a contact commits: the operator's attention has moved on").
+- No Ignore, Answer anyway or `/qso/next` request was made.
+- So on the station: both holds were logged with their `run_id` and `hold_id`; the frame
+  itself (A2) was not observed. Ignore, its two verdicts and the bypass (A3 to A6, B, C) were
+  not exercised.
+
+**For the operator** (Claude's observation; not decided here): under `auto_first`, with another
+station calling in the same slot, a repeat hold ends before it can be acted on. Whether that is
+what the hold is for is the operator's question.
+
+**Other lines in the log during the session** (none needed action):
+- 09:50:30 the lookup refresher dropped one background refresh at its limit of 4.
+- 12:03:43 the rig answered "still keyed" once after an unkey (6 ms after it), then idle (27 ms
+  after it, 20 ms after the re-sent stop); no alarm was raised (W-0011's absorbed path).
+- 13:37:00 drive detection did not arm for one transmission (`no_meter`: no meter push since the
+  previous transmission); 456 of the session's 457 transmissions armed.
+- 13:38:17 the app's `/v1/events/ws` stream was evicted (queue 64 of 64, event `qso.updated`) as
+  the session email finished and 200 rows were re-queued; the app reconnected at 13:38:18 and
+  read the session again. That the 200 updates came from the email's stamp is an inference from
+  the order of the lines.
+- 14:03:05 the rig went unreachable after the session; the operator switches it off between
+  sessions.
+
+**Not yet seen at the station:** a hold standing long enough to act on; an Ignore of a held
+station, either verdict; a station let back being answered without a hold.
