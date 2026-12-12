@@ -9557,3 +9557,43 @@ commit found one P2, fixed with a failing test first and a reversion.
   --fail-on-warnings` and all 3,535 tests.
 - **Reversion,** in a temporary copy of the SPA: a constant key. Both tests fail at the
   claimed assertion.
+
+### Part 9 at the station (2026-12-12; the operator's deploy; uncommitted when written)
+
+Both commits were pushed on the operator's word ("commit the fix and push both", 2026-12-12)
+after `task ci:local` passed. Hosted run `48939735416` passed on `d365ef2f`. The operator
+backed up the working directory first, deployed, and reported: **"deployed, check the
+install"**.
+
+**What was there before, and what is there now.** Checked locally and read-only, with no
+request to the station's daemon.
+- Before: `2.0.0~alpha.5.366.g8e3c24c4`, the pair part 8 recorded (2026-12-09). The old
+  daemon's last lines in `smd.log` carry that version, and it stopped cleanly at 09:20:12 CAT.
+- Now: both at `2.0.0~alpha.5.371.gd365ef2f`, installed in one transaction (one install
+  transaction id for both) at 09:20:20 and 09:20:21 CAT. `rpm -V` of both packages exits 0,
+  with no file differing. The `smd` user service has been active since 09:20:22 CAT,
+  running, with no restart by the service manager.
+- Whether the app was closed for the install (ruling 9) is not something Claude checked.
+  No desktop app process is running now.
+- What the five commits between them bring: part 9 (`27f5ab1a`) and its review fix
+  (`d365ef2f`). The other three are records (`69472e46`, `3855a2f5`, `aa71cd5e`). No
+  migration file changed, and the new daemon's migrations report no change. Installed
+  changes:
+  - the daemon: `POST /v1/ft8/cq/hold/ignore`; `held.hold_id` on the frame; the bypass after
+    Ignore; a slot's pick keeps the repeat verdict it reaches on a call; `/qso/next` no
+    longer touches a hold;
+  - the page: Ignore sends the hold and says what the daemon did, in the ruled words; its
+    tooltip is gone; the hold's buttons are keyed by run and hold.
+
+**What the new daemon's log shows** (read from `smd.log`, to 09:22 CAT):
+- It started, opened and verified both databases, and began listening, including the desktop
+  app's loopback listener.
+- The rig went quiet within 5 s and was marked unreachable. It was also marked unreachable
+  before the install: at the daemon's start at 07:15 CAT that morning, and on 2026-12-10. Its
+  power and connection state were not checked.
+- SM Cloud was unreachable ("no route to host"): the reconciler's runs failed, as they had
+  at 08:17 and 09:17 CAT under the old daemon. Its other warnings are the standing ones
+  (RTS/DTR at open; plain HTTP to SM Cloud).
+
+**Not yet seen at the station:** an Ignore of a held station, either verdict, and a station
+let back being answered without a hold.
