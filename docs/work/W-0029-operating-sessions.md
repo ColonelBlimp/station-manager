@@ -9662,6 +9662,9 @@ calling in the same slot, a repeat hold ends as it opens, because the pick start
 the other caller. The operator ruled: **"keep the hold as it is."** Nothing changes in the code
 or the references.
 
-So part 9's station test needs a slot in which the held station is the only caller, in an
+So part 9's station test needs a slot in which the pick starts no other contact, in an
 automatic answer mode (`auto_first` or `auto_strongest`; an `operator_pick` list never holds).
-Only then does a hold stand long enough to press Ignore, for either verdict.
+The held station calling alone is one such slot, but not the only one: another station that is
+itself a repeat is skipped while the first is held (`holdOrSkipLocked`,
+`internal/ft8/caller_sequencer.go`; codex-345 corrected the narrower wording first recorded
+here). Only then does a hold stand long enough to press Ignore, for either verdict.
