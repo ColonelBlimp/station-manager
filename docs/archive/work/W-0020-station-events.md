@@ -1,8 +1,10 @@
 # W-0020 — Station Events: a full-page event section replacing the notification slide-over
 
-**Status:** Selected — review package approved 2026-09-14 (revised after the second designer's review;
-all rulings recorded); all six slices built 2026-09-18; close-out awaits the passive AC2 evidence — the
-first real alarm rows read on the page — and the operator's acceptance
+**Status:** Closed 2026-12-14 (operator: "accept W-0020 now and close it"). Review package approved
+2026-09-14; all six slices built 2026-09-18; deployed 2026-09-19, when the page check passed. AC2 is
+accepted on its offline tests (the daemon's raised and cleared rows, the page's wording per kind) and on
+the real alarm rows the station has recorded since; no transient TX or drive alarm has occurred on air
+(Evidence, 2026-12-14).
 **Selected:** 2026-09-14
 **Outcome:** The header's "Notification history" slide-over is replaced by a **Station Events** section that
 takes the whole content area like the Logbook. It shows, newest first and filterable by category and
@@ -13,7 +15,7 @@ safety disarm the operator did not ask for, and an exchange terminated abnormall
 provider text, never a mirror of `smd.log`. Routine activity stays where it lives.
 
 `W-0020` is an immutable identity. Its status may change, while priority and ranked position live only in
-[`docs/backlog.md`](../backlog.md).
+[`docs/backlog.md`](../../backlog.md).
 
 ## Why this item exists
 
@@ -319,6 +321,15 @@ reintroduces the stall on a safety path).
 - 2026-09-19 — **passive page check PASSED (operator, deployed `alpha.2-124`):** the page rendered, the
   Alarms and Error filters engaged, and their empty states were correct. No real alarm rows existed, so
   AC2 remains open pending naturally occurring evidence.
+- 2026-12-14 — **accepted and closed (operator: "accept W-0020 now and close it").** The station's
+  `operator_event` table, read read-only: eleven `alarm` rows, all `tx.disarmed` (`warn`) — ten with
+  cause `dial_moved`, one `cat_lost` — from 2026-10-31 to 2026-11-24, each with its build; and two
+  `notification` rows, one `archive.activated` (2026-10-21) and one `forward.failed` (2026-10-31). No TX
+  alarm or drive alarm row: none has been raised on air since the page was built. The W-0011 recheck
+  (built 2026-09-16) absorbs the stale "still keyed" answer that raised the transient TX alarm AC2
+  describes, and the station's 2026-12-12 occurrence was absorbed with no alarm (W-0029, *Part 9 at
+  the station: the first operating session*), so AC2's passive evidence may not come. The operator
+  accepted AC2 on the offline tests above and closed the dossier. No RF.
 
 ## References
 

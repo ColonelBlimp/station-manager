@@ -9,7 +9,7 @@ date: 2026-08-22
 
 > **Dated update (2026-09-18, W-0020 slices 1–6 built).** The **`alarm` category joined the
 > `operator_event` table** on the operator's rulings of 2026-09-14 (recorded in
-> [W-0020](../work/W-0020-station-events.md) and ADR 0061's dated update): migration 0009 rebuilt the
+> [W-0020](../archive/work/W-0020-station-events.md) and ADR 0061's dated update): migration 0009 rebuilt the
 > table with one CHECK over the valid (category, kind) pairs — `notification` × {`export.adif_failed`,
 > `forward.failed`}, `alarm` × {`tx_alarm.raised`, `tx_alarm.cleared`, `drive_alarm.raised`,
 > `drive_alarm.cleared`, `tx.disarmed`, `session.terminated`} — the vocabulary now lives in

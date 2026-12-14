@@ -307,28 +307,6 @@
       "summary": "W-0018 brings the embedded manual to release readiness: a page-by-page standing pass during dogfooding and a release gate before a public release."
     },
     {
-      "id": "work.w-0020",
-      "path": "docs/work/W-0020-station-events.md",
-      "class": "work-item",
-      "audiences": ["operator", "contributor", "agent"],
-      "topics": ["notifications", "alarms", "operator-events", "spa"],
-      "scopes": [
-        "internal/database/sqlite/operator_event.go",
-        "internal/database/sqlite/migrations/log/**",
-        "internal/api/handler_record_notification.go",
-        "internal/bridge/txconfirm.go",
-        "internal/bridge/drivealarm.go",
-        "internal/ft8/servicetx.go",
-        "internal/ft8/sequencer.go",
-        "internal/stationevents/**",
-        "internal/api/handler_list_station_events.go",
-        "frontend/app/src/lib/events/**",
-        "frontend/app/src/lib/api/stationEvents.ts",
-        "frontend/app/src/lib/api/notifications.ts"
-      ],
-      "summary": "W-0020 replaces the header notification slide-over with a full-page Station Events section and adds the alarm family (TX/drive alarms, non-operator disarms, abnormal exchange terminations) to the operator_event store under ADR 0076's typed-metadata rule."
-    },
-    {
       "id": "work.w-0021",
       "path": "docs/work/W-0021-qso-archives.md",
       "class": "work-item",

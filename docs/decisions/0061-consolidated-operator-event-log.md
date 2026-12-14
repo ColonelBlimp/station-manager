@@ -27,7 +27,7 @@ date: 2026-07-31
 > records from the logging health writer into the store was **rejected** as a log mirror at a different
 > seam — this ADR's own trigger ("if the event table is ever proposed to be fed from `smd.log`") applies
 > to it. Still Proposed and unsettled: acknowledgement semantics, the `daemon` category, `qso` surfacing,
-> and the SM Cloud tenant store and admin surface. Dossier: [W-0020](../work/W-0020-station-events.md).
+> and the SM Cloud tenant store and admin surface. Dossier: [W-0020](../archive/work/W-0020-station-events.md).
 
 ## Context
 
