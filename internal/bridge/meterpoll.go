@@ -171,6 +171,9 @@ func (s *Service) checkMeterPollLoss() {
 // event. Matched by decoded tag, which the rigdef derives from the frame
 // prefix — never by arrival order (ADR 0064 invariant 3; the push stream
 // interleaves freely, observed live).
+//
+// Publication only: the answer's end of a loss episode is recorded where the
+// answer is observed (observeMeter), under the lock the arm gate reads.
 func (s *Service) publishMeterAnswers(status cat.Status) {
 	for _, tag := range []string{"ALC", "PO"} {
 		v, ok := status[tag]
@@ -181,10 +184,6 @@ func (s *Service) publishMeterAnswers(status cat.Status) {
 		if err != nil {
 			continue // a garbled frame is not a reading
 		}
-		s.mu.Lock()
-		s.meterUnansweredPolls = 0
-		s.meterAnswerStale = false
-		s.mu.Unlock()
 		s.hub.publish(Event{Name: EventRigMeters, Payload: RigMetersPayload{Meter: tag, Value: n}})
 	}
 }

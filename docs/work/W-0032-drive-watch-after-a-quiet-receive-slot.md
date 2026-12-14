@@ -3,9 +3,11 @@
 **Status:** Opened 2026-12-14 on the operator's direction ("yes, open W-0032 and start the
 diagnosis"), second in the backlog's functional order. Diagnosed from the code and the station's
 `smd.log`, read only. **Way A ruled the same day** ("use your recommendation, count poll answers at
-the arm gate"); **built tests first and committed the same day** ("commit both, then wait for
-Codex's review"); **not yet reviewed, not at the station.** The criteria were built to as
-drafted and remain open to the operator's and Codex's review.
+the arm gate"); **built tests first and committed the same day as `dfef8211`** ("commit both,
+then wait for Codex's review"). **Its commit review's P2, codex-346's corrections and codex-347's
+P2 are made and committed, with the missing-PO rule ruled the same day** ("keep one rule, commit
+the review fixes, then wait for Codex"). **Not yet at the station.** The criteria were built to
+as drafted and remain open to the operator's and Codex's review; AC7 is the ruling.
 **Outcome:** during an FT8 session on the station's rig, every transmission is watched for drive
 when the meter is known to be answering, including one that follows a receive slot in which the
 rig pushed no meter reading; a meter that answers nothing is still never reported as a dead
@@ -33,8 +35,8 @@ meter records (`bridge: ft8 tx meters`, with or without meter data):
 | 2026-12-12 13:37:00 | 913 | PO peak 106, widest gap 459 ms | report, watched, ended 13:36:43 |
 
 The shape is the same each time: a transmission keyed one receive slot (about 16 s) after a watched
-one, with output present while keyed. In each case nothing was wrong with the transmitter; the watch
-was simply not running.
+one, with output present while keyed. In each, the watch was not running; the record shows output,
+not that every part of the transmission was sound.
 
 ## Why (the code; `internal/bridge/drivealarm.go`, `meters.go`, `meterpoll.go`)
 
@@ -52,12 +54,15 @@ was simply not running.
    change, the rig pushes nothing, so the next transmission finds no evidence. The log does not
    record receive-time frames, so the 16.5 s between 13:36:43.819 and 13:37:00.300 cannot be
    examined.
-3. **The meter was answering all the same.** The ADR 0064 poll (`RM4;RM5;` on the FTdx10) runs every
+3. **The meter was probably answering all the same.** The ADR 0064 poll (`RM4;RM5;` on the FTdx10) runs every
    250 ms by default throughout a live FT8 capture session, receive and transmit alike
    (`meterpoll.go:12-23, 67-69`). The bridge warns "ft8 meter poll answers missing" after eight
    unanswered polls in a row (`meterpoll.go:49, 150-157`); no such line appears on 2026-12-12 (the
-   last is 2026-11-17), and the capture was live (a decode at 13:37:00.094). So the meter was
-   answering reads through the quiet slot. Poll answers are deliberately not counted as
+   last is 2026-11-17), and the capture was live (a decode at 13:37:00.094). **That is consistent
+   with the poll answering through the quiet slot, but does not establish it:** the notice needs
+   eight unanswered polls in a row and fires once per loss episode, so its absence cannot show that
+   an answer arrived in that particular slot (codex-346 corrected the first wording, "So the meter
+   was answering reads through the quiet slot"). Poll answers are deliberately not counted as
    instrument-alive evidence (`meters.go:293-303`): counted in the gap measurement, they would cap
    every measured silence at the poll's interval.
 4. **What has changed since that rule.** Since 2026-08-08 the alarm itself takes the poll as a second
@@ -89,13 +94,22 @@ meter record.
 
 | # | Criterion | Nearest confusable outcome it must be distinguished from |
 | --- | --- | --- |
-| AC1 | On the FTdx10 in an FT8 session, a transmission that follows a receive slot with no pushed meter frame but answered polls is watched: its meter record reads `drive_watch` `armed` and no went-dark warning is logged. | A transmission reported as watched when nothing about the meter was known. |
-| AC2 | With neither a push nor a poll answer since the previous transmission ended, the transmission is not watched and the went-dark warning is logged, as today. | A dead meter link reported as a dead transmitter. |
+| AC1 | On the FTdx10 in an FT8 session, a transmission that follows a receive slot with no pushed meter frame but answered polls is watched from key-down: the watch arms (`armed`) and no went-dark warning is logged. A healthy transmission whose flat PO pushes nothing may then end as `poll_output`, the second witness withholding the alarm. | A transmission reported as watched when nothing about the meter was known. |
+| AC2 | With neither a push nor a poll answer since the previous transmission ended, the transmission is not watched (`no_meter`); the went-dark warning is logged on the change into `no_meter`, as today. | A dead meter link reported as a dead transmitter. |
 | AC3 | A drive that collapses (no push, polls answering at zero) in a transmission that followed a quiet receive slot raises the drive alarm within the existing 3 s. | A collapse after a quiet slot passing silently, as it would today. |
 | AC4 | A poll answer received while the previous transmission was still keyed does not count for the next one; only evidence after its end does. | Evidence from one transmission arming the next. |
 | AC5 | The widest-gap measurement, the alarm's two witnesses and their thresholds, and the behaviour of rigs without the poll are unchanged. | A fix that also changes what the alarm means. |
+| AC6 | Once the poll's own loss notice has fired ("ft8 meter poll answers missing"), an answer received before it no longer arms the next transmission; a later answer does again. Added after the commit review of `dfef8211` (codex P2). | A meter that stopped answering reported as a dead transmitter. |
+| AC7 | After a quiet slot, a watched transmission with nothing pushed and no PO answer while keyed raises the drive alarm, even while ALC answers arrive: one rule for every watched transmission (operator ruling 2026-12-14). | A missing reading of output taken as output. |
 
-All five can be shown offline with the bridge's fake rig; none needs a transmission.
+All seven can be shown offline with the bridge's fake rig; none needs a transmission.
+
+**What counts as an answer** (Claude's wording after codex-346; open to review): a decoded reading
+of a named meter (ALC, PO or SWR) received since the previous transmission ended. It is not matched
+to a poll request: ADR 0064 matches answers by tag, never by arrival order. In the shipped
+definitions only the FTdx10 decodes such readings, and its poll asks for ALC and PO (`RM4;RM5;`);
+nothing asks for SWR (`RM6`). An SWR reading would set the flag but not end a loss episode, so
+during a loss it arms nothing.
 
 ## Ruling (operator, 2026-12-14)
 
@@ -132,6 +146,112 @@ check of question 2 was not asked for; the build rests on the station log and th
   `-race`; `scripts/maintainability-metrics.sh` 0 regressions. `task ci:local` not yet run.
 - **Not yet seen at the station:** a transmission after a quiet receive slot reading `armed`.
   Nothing in this change keys the rig; the next FT8 session shows it in `smd.log`.
+
+## Review fix (codex P2 on `dfef8211`, 2026-12-14; tests first; committed)
+
+- **The finding, verified.** With no pushes, one answer in receive followed by 8 written polls
+  left unanswered (the poll's own loss notice, `meterAnswerStale`, `meterpoll.go`) still armed the
+  next transmission. A healthy transmission whose flat PO pushed nothing, with the polls still
+  silent, would then raise the no-output alarm after 3 s; the code before `dfef8211` gave
+  `no_meter` there.
+- **The change.** `armDriveWatch` counts the answer only while `meterAnswerStale` is false
+  (`drivealarm.go`). The window is the loss notice's own (ADR 0064, 8 written polls); no
+  threshold is added. The answer that ends the loss clears the notice and counts again (where it
+  is cleared moved after codex-347; see below).
+- **Test** PG5 (AC6), three rows: answers missing since the answer gives `no_meter`; 7 unanswered
+  polls, one short of the window, still give `armed`; answers missing and then an answer gives
+  `armed`. Each row first checks the number of loss notices, so the fixture is known to have
+  reached the state it names.
+- **RED first:** against `dfef8211` the first row failed (`armed`, want `no_meter`); the other two
+  passed.
+- **Reversion proofs** (temporary copy, each restored and compared byte for byte):
+  - R6, the loss check removed: the first row fails.
+  - R7, any unanswered poll closes the gate: the second row fails (`no_meter`, want `armed`).
+  - R8, the flag cleared by the notice and set only outside a loss: the third row fails, because
+    the answer that ends a loss is observed before it is published.
+- **Gates:** `go vet` and `gofmt` clean; `go test ./internal/bridge -race` passes;
+  `scripts/maintainability-metrics.sh` 0 regressions. `task ci:local` not yet run.
+- **Left as is (Claude's reading, not tested at the station):** an answer that stopped fewer
+  than 8 polls (about 2 s) before the key still arms; that is the notice's window. A key landing
+  between the observing and the publishing of the answer that ends a loss was first left here
+  as the safe side; codex-347 showed it leaves that transmission unwatched, and it is fixed
+  below.
+
+## codex-346 (2026-12-14; committed)
+
+- **Wording.** The diagnosis (*Why* 3), the `armDriveWatch` comment and the test file's header no
+  longer state as observed that the poll answered in the quiet slots, or that a steady reading
+  caused the silence; *What happened* no longer says nothing was wrong with the transmitter. AC1
+  is now arming at key-down, and AC2's warning is on the change into `no_meter`.
+- **What counts as an answer** is stated under the criteria.
+- **Test** PG6 (`TestDriveWatch_QuietSlotThenFlatHealthyOutputDoesNotAlarm`): after a quiet slot,
+  a transmission whose poll reads PO 105 with nothing pushed raises no alarm; the watch armed at
+  key-down hands over to `poll_output`. It passed on first run, being a guard. Reversions in a
+  temporary copy: R9, the second witness removed, fails it (one alarm); R10, the push-only gate of
+  before W-0032, fails it (no poll-witness record, the watch never armed).
+- **Gates:** as for the review fix above; `task ci:local` not yet run.
+
+## codex-347 (2026-12-14; tests first; committed)
+
+- **The finding, verified.** The read loop observes a frame, then publishes it, each under its own
+  acquisition of the lock (`pipeline.go`). The answer that ended a loss set the evidence when
+  observed but cleared the loss only when published, so a key landing between the two read the
+  answer as still lost and left the transmission unwatched.
+- **The change.** An ALC or PO reading ends a loss episode where it is observed (`observeMeter`,
+  `meters.go`), under the lock that records it; `publishMeterAnswers` (`meterpoll.go`) now only
+  publishes, outside that lock. SWR, which no poll asks for, still ends no loss.
+- **Tests.** PG7 (`TestDriveWatch_RecoveringAnswerCountsFromItsObservation`), three rows: the
+  recovering answer observed but not published, then the key, gives `armed`; recovered, then a
+  second loss, gives `no_meter`; an SWR reading during the loss gives `no_meter`. RED: the first row
+  failed on the tree before (`no_meter`). The poll tests P6 to P9 (`meterpoll_test.go`) now deliver
+  an answer as the read loop does, observed and then published (`answerPoll`); P8 and P9 relied on
+  publication to end a loss.
+- **Reversion proofs** (temporary copy, each restored and compared byte for byte):
+  - R11, the reset back in publication only: PG7's first row fails.
+  - R12, SWR also ending a loss: PG7's third row fails.
+  - R13, the gate ignoring the loss: PG5's first row and PG7's second and third fail.
+  - R14, P9's own reversion (the poll counted after its write): P9 still fails, as before the
+    change to it.
+  - R15, no reset at all: P8 (one notice for two episodes) and P9 fail, with PG5 and PG7.
+- **Gates:** `go vet` and `gofmt` clean; `go test ./internal/bridge -race` passes;
+  `scripts/maintainability-metrics.sh` 0 regressions. `task ci:local` not yet run.
+
+## Question for the operator (from codex-346; ruled 2026-12-14)
+
+A watched transmission raises the drive alarm ("no output") after 3 s with nothing pushed and no
+poll reading PO above zero, and that includes PO answers that are **missing**, not only answers
+of zero. That is the rule today for every watched transmission. W-0032 brings the transmissions
+after a quiet slot under it, so a poll that stops answering PO while keyed, with the output
+healthy, would alarm there too. Codex asks whether missing PO answers, for a watch armed by poll
+answers alone, should instead report that monitoring was lost.
+
+From `smd.log` (read 2026-12-14): the last drive alarm is 2026-08-08 12:47 CAT, the day the
+second witness was added. The poll's loss notice appears 10 times (2026-08-07 to 2026-11-17), none
+inside a transmission's keyed span. The first came 31 s before the daemon shut down; each of the
+other nine was followed about 3 s later by "rig went quiet", which reads as the rig being
+switched off (Claude's reading).
+
+codex-347 narrowed the case: ALC answers continuing, nothing pushed, and no PO answer while keyed.
+Each ALC answer ends a loss episode, so neither the loss notice nor the liveness check would
+report it; Claude's first reason ("which the liveness check reports on its own") did not cover
+it. The log's meter records count keyed ALC and PO answers apart (`alc_n`, `po_n`): of 5,017
+transmissions with keyed poll answers, none had ALC answers without PO, and PO never fell more
+than 2 answers short of ALC.
+
+Claude's recommendation: keep one rule for every watched transmission, as built. The case has
+not been seen in 5,017 polled transmissions, and a second rule for poll-armed transmissions adds
+an outcome to the alarm for a failure not observed.
+
+**Ruled 2026-12-14** (operator: "keep one rule, commit the review fixes, then wait for Codex"): a
+watch armed by poll answers alone alarms on missing PO as every watched transmission does (AC7).
+PG8 (`TestDriveAlarm_MissingKeyedPoAfterQuietSlotAlarms`) holds it: ALC answers keep arriving
+until the alarm does, so the alarm must come while they flow. It passed on first run, being a
+guard of existing behaviour. Its first version waited after a fixed 400 ms of ALC answers and
+passed R16, ALC taken as output, because the alarm still came once they stopped; corrected
+before the commit. Reversions in a temporary copy: R16 and R17 (the push-only gate) each fail it.
+
+**Under load** (48 busy loops on 24 cores; 4 copies of the race-built test binary, 40 runs each):
+PG3 to PG8, P8, P9 and the poll-witness tests passed in all 160 runs.
 
 ## Questions for the operator (answered 2026-12-14)
 

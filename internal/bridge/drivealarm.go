@@ -141,13 +141,23 @@ func (s *Service) armDriveWatch(gen uint64) {
 	// No evidence the instrument is alive: do not arm. Silence then means
 	// nothing, and an alarm would misattribute a broken instrument (dead CAT
 	// link, AI mode not armed, a rig that does not push RM) to a dead
-	// transmitter. Either a push or an answer to a meter read counts: the rig
-	// pushes on change, and a receive slot whose reading held steady pushed
-	// nothing while the poll went on answering — three unwatched transmissions on
-	// the station, each with normal output (W-0032). An answer proves the
-	// instrument answers; the alarm itself still needs pushed silence AND no poll
-	// measuring output, so a dead drive alarms either way.
-	if !s.meterSeenSinceTx && !s.meterAnsweredSinceTx {
+	// transmitter. Either a push or a decoded reading of a named meter (an answer
+	// to a read: ALC, PO or SWR) counts. The rig pushes on change, so a receive
+	// slot whose reading holds steady can push nothing while the poll still
+	// answers; three transmissions on the station went unwatched after a slot with
+	// no push, each with output while keyed (W-0032 says what the log does and does
+	// not establish). An answer shows the instrument answers; the alarm itself
+	// still needs pushed silence AND no poll measuring output, so a dead drive
+	// alarms either way.
+	//
+	// An answer counts only while answers are not known to be missing. Once the
+	// poll's loss notice has fired (meterAnswerStale), an earlier answer no longer
+	// shows the meter answering, and arming on it would let a healthy transmission
+	// whose flat PO pushed nothing alarm as a dead transmitter (codex dfef8211 P2). The
+	// window is the notice's own, not a new threshold; the next answer ends the
+	// loss and counts again.
+	pollAnswering := s.meterAnsweredSinceTx && !s.meterAnswerStale
+	if !s.meterSeenSinceTx && !pollAnswering {
 		s.enterDriveWatchStateLocked(driveWatchNoMeter, gen)
 		return
 	}

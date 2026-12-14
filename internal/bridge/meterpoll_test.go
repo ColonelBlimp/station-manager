@@ -84,6 +84,16 @@ func meterPollTick(s *Service) {
 	s.checkMeterPollLoss()
 }
 
+// answerPoll delivers one poll answer the way the read loop does (pipeline.go):
+// observed, which records it and ends a loss episode, then published. A test
+// that only published it would leave the loss state as it was.
+func answerPoll(t *testing.T, s *Service, frame string) {
+	t.Helper()
+	st := meterFrame(t, frame)
+	s.observeMeter(st)
+	s.publishMeterAnswers(st)
+}
+
 func countMeterPolls(writes [][]byte) int {
 	n := 0
 	for _, w := range writes {
@@ -256,9 +266,9 @@ func TestMeterPoll_LossNoticeCountsWrittenPollsNotWallTime(t *testing.T) {
 	s, _, buf := newDriveWatchService(t)
 	s.ft8MeterPollInterval = time.Nanosecond
 
-	s.publishMeterAnswers(meterFrame(t, "RM5029000")) // healthy answer, then quiet
-	time.Sleep(2 * time.Millisecond)                  // ≫ 8 "intervals" of wall time, zero polls written
-	meterPollTick(s)                                  // the first poll actually written since
+	answerPoll(t, s, "RM5029000")    // healthy answer, then quiet
+	time.Sleep(2 * time.Millisecond) // ≫ 8 "intervals" of wall time, zero polls written
+	meterPollTick(s)                 // the first poll actually written since
 
 	if n := len(matching(t, buf, "answers missing")); n != 0 {
 		t.Fatalf("loss notice fired on the first written poll after an unpolled gap (%d records) — staleness must count written polls, not wall time", n)
@@ -274,7 +284,7 @@ func TestMeterPoll_ReconnectStartsFreshLossWindow(t *testing.T) {
 	s, _, buf := newDriveWatchService(t)
 	s.ft8MeterPollInterval = time.Nanosecond
 
-	s.publishMeterAnswers(meterFrame(t, "RM5029000"))
+	answerPoll(t, s, "RM5029000")
 	for i := 0; i < meterAnswerStaleAfter-1; i++ {
 		meterPollTick(s)
 	}
@@ -317,7 +327,7 @@ func TestMeterPoll_GenuineLossWarnsAtWindowOncePerEpisode(t *testing.T) {
 		t.Fatalf("notice repeated inside one loss episode (%d records)", n)
 	}
 
-	s.publishMeterAnswers(meterFrame(t, "RM4026000")) // recovery re-arms
+	answerPoll(t, s, "RM4026000") // recovery re-arms
 	for i := 0; i < meterAnswerStaleAfter; i++ {
 		meterPollTick(s)
 	}
@@ -362,7 +372,7 @@ func TestMeterPoll_AnswerRacingItsOwnWriteIsNotCountedUnanswered(t *testing.T) {
 			// The answer beats the write's return: processed on this stack,
 			// inside WriteCommandBytes. (Called directly rather than fed to
 			// the read stream so no LATER decode can reset the count again.)
-			s.publishMeterAnswers(meterFrame(t, "RM5029000"))
+			answerPoll(t, s, "RM5029000")
 		case n == 9:
 			close(ninthStarted)
 			<-release

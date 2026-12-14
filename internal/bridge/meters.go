@@ -310,6 +310,15 @@ func (s *Service) observeMeter(status cat.Status) {
 		if tag != meterPushedTag {
 			s.meterAnsweredSinceTx = true
 		}
+		// An ALC or PO answer (the two the ADR 0064 poll asks for) also ends a loss
+		// episode, here under the same lock that records it. The arm gate reads
+		// both, and a reset left to publication, a later acquisition of the lock,
+		// let a key landing between the two find the answer still marked lost
+		// (codex-347 P2). Nothing polls SWR, so its reading ends no loss.
+		if tag == "ALC" || tag == "PO" {
+			s.meterUnansweredPolls = 0
+			s.meterAnswerStale = false
+		}
 		if tag == meterPushedTag {
 			s.noteMeterPush()
 			if s.markMeterSeenLocked() {
