@@ -307,9 +307,16 @@ func (s *Service) observeMeter(status cat.Status) {
 		// Every tag but the pushed one is an answer to a meter read, and an answer
 		// of any value proves the meter answers — evidence for the arm gate alone
 		// (W-0032), never for the gap bookkeeping above. Only while an FT8 capture
-		// is live: the evidence belongs to the capture session whose poll asked
-		// (SetFt8CaptureLive clears it at the session's end), and the answer to a
-		// poll in flight as capture stopped is decoded after that clear (codex-348).
+		// is live: the evidence is scoped to the live capture (SetFt8CaptureLive
+		// clears it when capture ends), and the answer to a poll in flight as
+		// capture stopped is decoded after that clear (codex-348).
+		// A frame carries no capture session, so an answer to the previous
+		// capture's poll decoded after the next has started counts in the next.
+		// Accepted, not guarded (commit review P2 on 26aa3281): decoded now, it is
+		// as recent as an answer to this capture's own poll decoded at the same
+		// moment, and if the meter then falls silent the loss notice withdraws
+		// either after the same 8 written polls. The clears stop evidence outliving
+		// a boundary; they cannot attribute it.
 		if tag != meterPushedTag && s.ft8CaptureLive {
 			s.meterAnsweredSinceTx = true
 		}

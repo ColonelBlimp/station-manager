@@ -7,8 +7,9 @@ the arm gate"); **built tests first and committed the same day as `dfef8211`** (
 then wait for Codex's review"). **Its commit review's P2, codex-346's corrections and codex-347's
 P2 are made and committed, with the missing-PO rule ruled the same day** ("keep one rule, commit
 the review fixes, then wait for Codex"), as `64a5bef5`. **Its commit review's P2 and codex-348's
-P2 are fixed and committed the same day ("commit both fixes, then wait for Codex"). Not yet at
-the station.** The criteria were built to as drafted and remain open to the
+P2 are fixed and committed the same day ("commit both fixes, then wait for Codex") as `26aa3281`;
+its commit review's P2 is accepted as reasoned by the operator, the reason committed beside the
+code. Not yet at the station.** The criteria were built to as drafted and remain open to the
 operator's and Codex's review; AC7 is the ruling.
 **Outcome:** during an FT8 session on the station's rig, every transmission is watched for drive
 when the meter is known to be answering, including one that follows a receive slot in which the
@@ -108,7 +109,8 @@ All seven can be shown offline with the bridge's fake rig; none needs a transmis
 
 **What counts as an answer** (Claude's wording after codex-346 and codex-348; open to review): a
 decoded reading of a named meter (ALC, PO or SWR) received while an FT8 capture is live, since the
-previous transmission ended and within the same capture session. It is not matched
+previous transmission ended and since the current capture began. It cannot be matched to the
+capture whose poll asked (see the review of `26aa3281` below), and it is not matched
 to a poll request: ADR 0064 matches answers by tag, never by arrival order. In the shipped
 definitions only the FTdx10 decodes such readings, and its poll asks for ALC and PO (`RM4;RM5;`);
 nothing asks for SWR (`RM6`). An SWR reading would set the flag but not end a loss episode, so
@@ -261,6 +263,26 @@ check of question 2 was not asked for; the build rests on the station log and th
   and PG9's rows 1, 2 and 4, so those guards do not pass by the gate alone.
 - **Gates:** `go vet` and `gofmt` clean; `go test ./internal/bridge -race` passes;
   `scripts/maintainability-metrics.sh` 0 regressions. `task ci:local` not yet run.
+
+## Commit review of `26aa3281`, P2 (2026-12-14; accepted as reasoned by the operator; committed)
+
+- **The finding, verified.** The live-capture test cannot say which capture's poll an answer
+  replies to: a decoded frame names its meter, not a capture session (as codex-348 noted). An
+  answer to capture A's poll, decoded after capture A stopped and capture B started, sets the
+  evidence in B.
+- **Why it is accepted, not guarded** (Claude's reasoning, open to Codex and the operator): the
+  answer is decoded during B, so it is as recent as an answer to B's own poll decoded at the same
+  moment; its age is the read loop's delay, not the gap between captures. If the meter then falls
+  silent, the loss notice withdraws it after the same 8 written polls as any answer in B, the
+  window already accepted above. The clears exist to stop evidence outliving a boundary (an answer
+  written off, or one decoded while no capture is live); they cannot attribute an answer, and no
+  failure follows from this ordering that does not follow from an answer to B's own poll.
+- **A guard considered and not taken:** counting answers only once this capture has written its
+  first poll. It adds state, and a late answer from A decoded after B's first write would still
+  count, so it narrows the ordering without removing it.
+- **Recorded** in the code beside the gate (`observeMeter`, `meters.go`). No test changes: the
+  behaviour is unchanged.
+- **Ruled 2026-12-14** (operator): "accept it as reasoned, commit the note, then wait for Codex".
 
 ## Question for the operator (from codex-346; ruled 2026-12-14)
 
