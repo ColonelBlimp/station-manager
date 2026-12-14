@@ -231,6 +231,15 @@ design before code.
   questions, after Codex's review of the criteria closed with no finding open (codex-237).
   Each is ruled as recommended; they are set out under "A3: acceptance criteria" in the
   Record, "Ruled".
+- **2026-12-14 (operator): "We are going to put movable windows on the back burner for now -
+  this is just a nice UI feature, but is not a functional requirement. I want to get to a place
+  where the software runs: CAT, logging, forwarding, safety, logbooks, contests, etc. Then we
+  will come back to the UI."** Then, of Claude's proposed order: "use your order and record it
+  in the backlog" (the order is in `docs/backlog.md`, *Release programme*). Waiting until the
+  functional work is done: A2's remaining windows (Manual, detached Rig Control and Session),
+  A4, A6, B and B2. Kept: A3's acceptance, at a normal session, and D2 to D6, sixth in the
+  order. A5 is placed once it is known whether exports work in the app without it (not yet
+  checked).
 
 ## Open questions for the operator
 
