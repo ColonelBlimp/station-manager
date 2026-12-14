@@ -1,28 +1,29 @@
 # W-0024 — Settings → Logbooks, slice 2
 
-**Status:** **Accepted 2026-11-06** — the station operator signed off on candidate `b2a16f5a`
-([acceptance record](../reports/acceptance-W-0024-set-as-default.md), entry 34). U1, U5 and the
-keyed U6 cases were waived on the automated tests; the live exercises of U5 and keyed U6 are
-deferred; follow-ups O-a and O-b are open (routed to W-0012), and one follow-up of this
-dossier's own is open and deferred: a deleted logbook's name becoming reusable (below). The
-restart application and transition contract are
-decided in [ADR 0097](../decisions/0097-change-the-default-logbook-at-an-attended-restart.md)
+**Status:** Closed 2026-12-14 (operator: "yes, close W-0024 and move the name fix to the
+inbox"). **Accepted 2026-11-06** — the station operator signed off on candidate `b2a16f5a`
+([acceptance record](../../reports/acceptance-W-0024-set-as-default.md), entry 34). U1, U5 and the
+keyed U6 cases were waived on the automated tests; the live exercises of U5 and keyed U6 were
+not run before the close. Follow-ups O-a and O-b stay open (routed to W-0012). The follow-up of
+this dossier's own, a deleted logbook's name becoming reusable (below), moved to the dogfood
+inbox at the close. The restart application and transition contract are
+decided in [ADR 0097](../../decisions/0097-change-the-default-logbook-at-an-attended-restart.md)
 (Accepted 2026-10-29). Set as default was released in `46a07d07`.
 **Selected:** 2026-10-29 (operator: "Let's do 3 first as it is prereq for the contesting work")
 **Outcome:** The operator can choose which logbook in the active archive receives live contacts, and
 can describe each logbook, without any open tab silently logging into the previous one.
 
 `W-0024` is an immutable identity. Its status may change, while priority and ranked position live only
-in [`docs/backlog.md`](../backlog.md).
+in [`docs/backlog.md`](../../backlog.md).
 
 ## Why this item exists
 
-Step (4) of the data-model chain ruled on 2026-09-19 ([W-0014](W-0014-deferred-product-workstreams.md)):
+Step (4) of the data-model chain ruled on 2026-09-19 ([W-0014](../../work/W-0014-deferred-product-workstreams.md)):
 Settings → Logbooks on the active-archive model, before contesting (step 5,
-[W-0023](W-0023-contest-logging.md)). The first slice shipped in W-0021; what it left out of scope
+[W-0023](../../work/W-0023-contest-logging.md)). The first slice shipped in W-0021; what it left out of scope
 — choosing the live logbook, and descriptions — is this item.
 
-**Relation to contesting (stated plainly).** Under [ADR 0096](../decisions/0096-contest-occurrences-reserved-serials-and-submission-export.md)
+**Relation to contesting (stated plainly).** Under [ADR 0096](../../decisions/0096-contest-occurrences-reserved-serials-and-submission-export.md)
 a contest occurrence is owned by one logbook and membership is explicit, so the reference contest
 (UK/EI DX, under the operator's own call) *can* run inside the current Default logbook. This slice
 is a prerequisite for running a contest in a **separate** logbook, and it is the ruled order of the
@@ -108,7 +109,7 @@ active archive whose callsign matches the current default's.
 | L5 | **Accepted:** descriptions for inactive archives deferred. |
 
 **Before coding:** an ADR records the restart-versus-live decision and the transition contract
-below — recorded as [ADR 0097](../decisions/0097-change-the-default-logbook-at-an-attended-restart.md)
+below — recorded as [ADR 0097](../../decisions/0097-change-the-default-logbook-at-an-attended-restart.md)
 (Accepted 2026-10-29), which also chooses the SM Cloud recovery path. Implementation remains
 unapproved.
 
@@ -244,7 +245,7 @@ in `46a07d07`. CI on 5b (`20fe5377`, run 41009559138) is green.
 deployment: green CI on `46a07d07` — **met** (run 41012359480 on `43d0ed98`, which contains it,
 green 2026-10-30). Deployment and acceptance testing (and any RF test) need the operator's own
 approval; none is given by the release approval. The candidate is `43d0ed98`.
-Acceptance criteria and run sheet: [record](../reports/acceptance-W-0024-set-as-default.md) — the no-RF scope and AC-1…AC-11 accepted with amendments (reviewer, 2026-10-30). **Acceptance incomplete; A3 on hold.** The isolated run of candidate `43d0ed98` found F4 (disabled reasons not visible, AC-2 partial) and F5 (the Logbook view does not open on the effective default), both to be fixed before acceptance resumes; deployment not approved.
+Acceptance criteria and run sheet: [record](../../reports/acceptance-W-0024-set-as-default.md) — the no-RF scope and AC-1…AC-11 accepted with amendments (reviewer, 2026-10-30). **Acceptance incomplete; A3 on hold.** The isolated run of candidate `43d0ed98` found F4 (disabled reasons not visible, AC-2 partial) and F5 (the Logbook view does not open on the effective default), both to be fixed before acceptance resumes; deployment not approved.
 
 ### Slice 5 proposal (2026-10-29, for review; not ruled)
 
@@ -465,9 +466,10 @@ close before the commit:
 - A header logbook switcher (ADR 0055 follow-up).
 - Descriptions for inactive archives (L5).
 
-## Open follow-up: a deleted logbook's name becomes reusable (approved; deferred)
+## Follow-up: a deleted logbook's name becomes reusable (approved; deferred; moved to the inbox)
 
-**Not built.** Raised during W-0029 part 2 (its dossier holds the exchange: "Three rulings
+**Not built.** Moved to the dogfood inbox when this dossier closed (operator, 2026-12-14); this
+section stays its reference. Raised during W-0029 part 2 (its dossier holds the exchange: "Three rulings
 after the third slice's review" and "Two recommendations awaiting the operator").
 
 - **Today.** Deleting a logbook marks its row and keeps it, and a name is unique across
@@ -498,7 +500,7 @@ after the third slice's review" and "Two recommendations awaiting the operator")
 
 ## References
 
-- [W-0014](W-0014-deferred-product-workstreams.md) (2026-09-19 rulings),
-  [W-0021](W-0021-qso-archives.md) (first slice; 2026-10-06 routed notes; the 2026-09-26 Forwarding
-  exchange), [W-0023](W-0023-contest-logging.md).
+- [W-0014](../../work/W-0014-deferred-product-workstreams.md) (2026-09-19 rulings),
+  [W-0021](../../work/W-0021-qso-archives.md) (first slice; 2026-10-06 routed notes; the 2026-09-26 Forwarding
+  exchange), [W-0023](../../work/W-0023-contest-logging.md).
 - ADR 0055 (logbook as station identity), ADR 0056, ADR 0071, ADR 0082, ADR 0084, ADR 0096.

@@ -9,7 +9,7 @@ date: 2026-10-29
 
 **Design accepted (operator, 2026-10-29), after design review with no blocking findings. No
 implementation is authorised.** The acceptance criteria and the review that produced this record
-live in [W-0024](../work/W-0024-settings-logbooks.md). Names of fields, headers, codes and endpoints
+live in [W-0024](../archive/work/W-0024-settings-logbooks.md). Names of fields, headers, codes and endpoints
 below are placeholders; the outcomes are what is decided.
 
 ## Context
@@ -551,7 +551,7 @@ and a second path would duplicate them.
 
 ## References
 
-- [W-0024](../work/W-0024-settings-logbooks.md) (acceptance criteria, the 2026-10-29 review),
+- [W-0024](../archive/work/W-0024-settings-logbooks.md) (acceptance criteria, the 2026-10-29 review),
   [W-0021](../work/W-0021-qso-archives.md) (first slice), [W-0023](../work/W-0023-contest-logging.md).
 - ADR 0055 (logbook as station identity), ADR 0071 (archives and activation by attended restart),
   ADR 0082 (per-logbook bindings), ADR 0084 (archive summaries), ADR 0087 (archive switch from
