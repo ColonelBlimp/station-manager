@@ -149,8 +149,15 @@ check of question 2 was not asked for; the build rests on the station log and th
   - R5, the gate removed: PG1's second row fails (`armed` and no went-dark line).
 - **Gates:** `go vet` and `gofmt` clean; `go test ./internal/bridge` passes with and without
   `-race`; `scripts/maintainability-metrics.sh` 0 regressions. `task ci:local` not yet run.
-- **Not yet seen at the station:** a transmission after a quiet receive slot reading `armed`.
-  Nothing in this change keys the rig; the next FT8 session shows it in `smd.log`.
+- **What the station can show** (corrected after codex-349; the first wording expected a
+  transmission after a quiet slot reading `armed` in `smd.log`): the transmission's record gives
+  only the watch's outcome, `armed` or `poll_output` when it ran, not what armed it, and the log
+  holds no receive-time frames (*Why* 2). So the log cannot single out a transmission armed by a
+  poll answer after a quiet slot. The path is proven offline (PG1, PG6). A session can show that
+  the watch keeps running, with no drive alarm the output contradicts. The case was 3 in 7,296
+  transmissions before. Nothing in this change keys the rig.
+  A log field saying what armed the watch was considered and ruled out (operator, 2026-12-14:
+  "commit the wording fixes, no log field, then wait for Codex").
 
 ## Review fix (codex P2 on `dfef8211`, 2026-12-14; tests first; committed)
 
@@ -229,7 +236,7 @@ check of question 2 was not asked for; the build rests on the station log and th
   the app's FT8 view loses its last subscriber or the capture loop ends
   (`internal/ft8/service.go`); a CAT drop also resets everything through
   `resetMeterObservation`, which is why the 10 logged losses never left this state behind.
-- **The change.** The answer evidence is scoped to the capture session that polled, like the loss
+- **The change.** The answer evidence is scoped to the live capture, like the loss
   window: `SetFt8CaptureLive(false)` clears it too. The narrower alternative, clearing it only
   when a loss had been established, was not taken: the scope rule is simpler. The watch arms again
   on receipt of a fresh answer in the new session. (This first said "within one interval (250
@@ -271,8 +278,10 @@ check of question 2 was not asked for; the build rests on the station log and th
   answer to capture A's poll, decoded after capture A stopped and capture B started, sets the
   evidence in B.
 - **Why it is accepted, not guarded** (Claude's reasoning, open to Codex and the operator): the
-  answer is decoded during B, so it is as recent as an answer to B's own poll decoded at the same
-  moment; its age is the read loop's delay, not the gap between captures. If the meter then falls
+  answer is observed during B, at the same moment as an answer to B's own poll decoded then. The
+  frame carries neither when the reading was taken nor which poll it answers, so the reading may
+  be older than one taken during B; what counts is the observation (codex-349 corrected the first
+  wording, "as recent as an answer to B's own poll"). If the meter then falls
   silent, the loss notice withdraws it after the same 8 written polls as any answer in B, the
   window already accepted above. The clears exist to stop evidence outliving a boundary (an answer
   written off, or one decoded while no capture is live); they cannot attribute an answer, and no

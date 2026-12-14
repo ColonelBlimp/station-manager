@@ -312,9 +312,11 @@ func (s *Service) observeMeter(status cat.Status) {
 		// capture stopped is decoded after that clear (codex-348).
 		// A frame carries no capture session, so an answer to the previous
 		// capture's poll decoded after the next has started counts in the next.
-		// Accepted, not guarded (commit review P2 on 26aa3281): decoded now, it is
-		// as recent as an answer to this capture's own poll decoded at the same
-		// moment, and if the meter then falls silent the loss notice withdraws
+		// Accepted, not guarded (commit review P2 on 26aa3281; operator, 2026-12-14):
+		// it is observed at the same moment as an answer to this capture's own poll
+		// decoded then. The frame carries neither when the reading was taken nor
+		// which poll it answers, so the reading may be older; what counts is the
+		// observation. If the meter then falls silent, the loss notice withdraws
 		// either after the same 8 written polls. The clears stop evidence outliving
 		// a boundary; they cannot attribute it.
 		if tag != meterPushedTag && s.ft8CaptureLive {

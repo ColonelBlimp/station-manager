@@ -15,9 +15,9 @@ import (
 // arming decision ONLY: the silence and gap measurement stays pushed-stream only
 // (P4, meterpoll_test.go).
 //
-// An answer counts only while an FT8 capture is live, the session whose poll
-// asked for it (codex-348), so every test here that models the poll answering
-// marks the capture live first. The test services run no pipeline, so no poll
+// An answer counts only when observed while an FT8 capture is live (codex-348);
+// which capture's poll it answers cannot be known. So every test here that
+// models the poll answering marks the capture live first. The test services run no pipeline, so no poll
 // is actually written.
 
 // rxPollAnswers feeds the ADR 0064 poll's answers with FT8 TX inactive, as they
@@ -303,8 +303,9 @@ func TestDriveWatch_RecoveringAnswerCountsFromItsObservation(t *testing.T) {
 }
 
 // PG9 (commit review P2 on 64a5bef5) — a capture restart discards the poll
-// evidence, as it discards the loss window (SetFt8CaptureLive). Answers come only
-// from the capture session's poll, so they count only in the session that polled.
+// evidence, as it discards the loss window (SetFt8CaptureLive). An answer counts
+// only when observed in the live capture, so one observed before the restart does
+// not count after it.
 // Before, the restart cleared the loss but kept the answer, and an answer the
 // bridge had already written off counted again. Row 1 is that finding; row 2 is
 // the same scope without a loss; row 3 is the guard: a fresh answer after the
