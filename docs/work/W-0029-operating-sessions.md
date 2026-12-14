@@ -9654,3 +9654,14 @@ what the hold is for is the operator's question.
 
 **Not yet seen at the station:** a hold standing long enough to act on; an Ignore of a held
 station, either verdict; a station let back being answered without a hold.
+
+### Part 9: the hold's lifetime ruled (2026-12-14)
+
+The question the station session left (above): under `auto_first`, with another station
+calling in the same slot, a repeat hold ends as it opens, because the pick starts a contact with
+the other caller. The operator ruled: **"keep the hold as it is."** Nothing changes in the code
+or the references.
+
+So part 9's station test needs a slot in which the held station is the only caller, in an
+automatic answer mode (`auto_first` or `auto_strongest`; an `operator_pick` list never holds).
+Only then does a hold stand long enough to press Ignore, for either verdict.
