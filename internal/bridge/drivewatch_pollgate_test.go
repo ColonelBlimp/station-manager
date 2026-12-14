@@ -14,6 +14,11 @@ import (
 // transmission ended is evidence that the meter answers, and it counts for the
 // arming decision ONLY: the silence and gap measurement stays pushed-stream only
 // (P4, meterpoll_test.go).
+//
+// An answer counts only while an FT8 capture is live, the session whose poll
+// asked for it (codex-348), so every test here that models the poll answering
+// marks the capture live first. The test services run no pipeline, so no poll
+// is actually written.
 
 // rxPollAnswers feeds the ADR 0064 poll's answers with FT8 TX inactive, as they
 // arrive in receive. Both read zero, the reading of an idle transmitter, on
@@ -56,6 +61,7 @@ func TestDriveWatch_PollAnswerSinceLastTxArmsTheWatch(t *testing.T) {
 			s, fake, buf := newDriveWatchService(t)
 			shortDriveSilence(s)
 			t.Cleanup(answerTxStatusQueries(s, fake))
+			s.SetFt8CaptureLive(true) // the poll runs: an FT8 capture is live
 
 			slot(t, s, "MS0", true) // watched: pushes flowed in receive
 			if tc.polls {
@@ -80,6 +86,7 @@ func TestDriveWatch_PollAnswerWhileKeyedDoesNotArmTheNext(t *testing.T) {
 	s, fake, buf := newDriveWatchService(t)
 	shortDriveSilence(s)
 	t.Cleanup(answerTxStatusQueries(s, fake))
+	s.SetFt8CaptureLive(true) // the poll runs: an FT8 capture is live
 
 	s.observeMeter(meterFrame(t, "MS0"))
 	rxMeterFlowing(t, s)
@@ -104,6 +111,7 @@ func TestDriveAlarm_CollapseAfterQuietReceiveSlotAlarms(t *testing.T) {
 	s, fake := newCommandTestService(t)
 	shortDriveSilence(s)
 	t.Cleanup(answerTxStatusQueries(s, fake))
+	s.SetFt8CaptureLive(true) // the poll runs: an FT8 capture is live
 	w := watchEvents(t, s)
 
 	s.observeMeter(meterFrame(t, "MS0"))
@@ -135,6 +143,7 @@ func TestDriveWatch_QuietSlotThenFlatHealthyOutputDoesNotAlarm(t *testing.T) {
 	s, fake, buf := newDriveWatchService(t)
 	silence := shortDriveSilence(s)
 	t.Cleanup(answerTxStatusQueries(s, fake))
+	s.SetFt8CaptureLive(true) // the poll runs: an FT8 capture is live
 	w := watchEvents(t, s)
 
 	slot(t, s, "MS0", true) // a watched transmission
@@ -181,6 +190,7 @@ func TestDriveWatch_PollAnswersMissingWithdrawPollEvidence(t *testing.T) {
 			s, fake, buf := newDriveWatchService(t)
 			shortDriveSilence(s)
 			t.Cleanup(answerTxStatusQueries(s, fake))
+			s.SetFt8CaptureLive(true) // the poll runs: an FT8 capture is live
 
 			slot(t, s, "MS0", true) // watched: pushes flowed in receive
 			answerPoll(t, s, "RM4000000")
@@ -212,6 +222,7 @@ func TestDriveAlarm_MissingKeyedPoAfterQuietSlotAlarms(t *testing.T) {
 	s, fake := newCommandTestService(t)
 	silence := shortDriveSilence(s)
 	t.Cleanup(answerTxStatusQueries(s, fake))
+	s.SetFt8CaptureLive(true) // the poll runs: an FT8 capture is live
 	w := watchEvents(t, s)
 
 	s.observeMeter(meterFrame(t, "MS0"))
@@ -271,6 +282,7 @@ func TestDriveWatch_RecoveringAnswerCountsFromItsObservation(t *testing.T) {
 			s, fake, buf := newDriveWatchService(t)
 			shortDriveSilence(s)
 			t.Cleanup(answerTxStatusQueries(s, fake))
+			s.SetFt8CaptureLive(true) // the poll runs: an FT8 capture is live
 
 			slot(t, s, "MS0", true) // watched: pushes flowed in receive
 			answerPoll(t, s, "RM4000000")
@@ -290,6 +302,60 @@ func TestDriveWatch_RecoveringAnswerCountsFromItsObservation(t *testing.T) {
 	}
 }
 
+// PG9 (commit review P2 on 64a5bef5) — a capture restart discards the poll
+// evidence, as it discards the loss window (SetFt8CaptureLive). Answers come only
+// from the capture session's poll, so they count only in the session that polled.
+// Before, the restart cleared the loss but kept the answer, and an answer the
+// bridge had already written off counted again. Row 1 is that finding; row 2 is
+// the same scope without a loss; row 3 is the guard: a fresh answer after the
+// restart still arms. Row 4 (codex-348): the answer to a poll in flight when
+// capture stopped, decoded while it is stopped, counts for no session.
+func TestDriveWatch_CaptureRestartDiscardsPollEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		loss       bool
+		gapAnswer  bool
+		freshAfter bool
+		want       string
+	}{
+		{"answers missing, then capture restarted", true, false, false, driveWatchNoMeter},
+		{"capture restarted, no answer since", false, false, false, driveWatchNoMeter},
+		{"capture restarted, then an answer", true, false, true, driveWatchArmed},
+		{"an answer while capture is stopped", false, true, false, driveWatchNoMeter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, fake, buf := newDriveWatchService(t)
+			shortDriveSilence(s)
+			t.Cleanup(answerTxStatusQueries(s, fake))
+			s.SetFt8CaptureLive(true)
+
+			slot(t, s, "MS0", true) // watched: pushes flowed in receive
+			answerPoll(t, s, "RM5000000")
+			if tc.loss {
+				for i := 0; i < meterAnswerStaleAfter; i++ {
+					meterPollTick(s)
+				}
+				if n := len(matching(t, buf, "answers missing")); n != 1 {
+					t.Fatalf("fixture: loss notices = %d, want 1", n)
+				}
+			}
+			s.SetFt8CaptureLive(false) // capture released
+			if tc.gapAnswer {
+				answerPoll(t, s, "RM5105000") // a valid PO answer, decoded with capture stopped
+			}
+			s.SetFt8CaptureLive(true) // and acquired again
+			if tc.freshAfter {
+				answerPoll(t, s, "RM4000000")
+			}
+			slot(t, s, "", false) // nothing pushed in receive
+
+			if dw := driveWatchOf(t, buf, 1); dw != tc.want {
+				t.Errorf("second transmission drive_watch = %q, want %q", dw, tc.want)
+			}
+		})
+	}
+}
+
 // PG4 — a reconnect discards the poll evidence, as it discards the pushed-stream
 // evidence (resetMeterObservation): answers from before it may have come from a
 // different rig, and say nothing about the instrument the new pipeline talks to.
@@ -297,6 +363,7 @@ func TestDriveWatch_ReconnectDiscardsPollEvidence(t *testing.T) {
 	s, fake, buf := newDriveWatchService(t)
 	shortDriveSilence(s)
 	t.Cleanup(answerTxStatusQueries(s, fake))
+	s.SetFt8CaptureLive(true) // the poll runs: an FT8 capture is live
 
 	slot(t, s, "MS0", true)
 	rxPollAnswers(t, s)

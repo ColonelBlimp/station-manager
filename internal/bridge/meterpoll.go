@@ -60,6 +60,11 @@ func (s *Service) SetFt8CaptureLive(live bool) {
 		// one capture session into the next.
 		s.meterUnansweredPolls = 0
 		s.meterAnswerStale = false
+		// So is the answer evidence the window judges (W-0032). Clearing the
+		// loss while keeping the answer let a restart make an answer already
+		// written off count again at the arm gate (commit review P2 on
+		// 64a5bef5). The next session's poll supplies fresh answers.
+		s.meterAnsweredSinceTx = false
 	}
 	s.mu.Unlock()
 }

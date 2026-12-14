@@ -306,8 +306,11 @@ func (s *Service) observeMeter(status cat.Status) {
 		}
 		// Every tag but the pushed one is an answer to a meter read, and an answer
 		// of any value proves the meter answers — evidence for the arm gate alone
-		// (W-0032), never for the gap bookkeeping above.
-		if tag != meterPushedTag {
+		// (W-0032), never for the gap bookkeeping above. Only while an FT8 capture
+		// is live: the evidence belongs to the capture session whose poll asked
+		// (SetFt8CaptureLive clears it at the session's end), and the answer to a
+		// poll in flight as capture stopped is decoded after that clear (codex-348).
+		if tag != meterPushedTag && s.ft8CaptureLive {
 			s.meterAnsweredSinceTx = true
 		}
 		// An ALC or PO answer (the two the ADR 0064 poll asks for) also ends a loss

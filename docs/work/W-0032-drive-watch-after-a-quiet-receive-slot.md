@@ -6,8 +6,10 @@ diagnosis"), second in the backlog's functional order. Diagnosed from the code a
 the arm gate"); **built tests first and committed the same day as `dfef8211`** ("commit both,
 then wait for Codex's review"). **Its commit review's P2, codex-346's corrections and codex-347's
 P2 are made and committed, with the missing-PO rule ruled the same day** ("keep one rule, commit
-the review fixes, then wait for Codex"). **Not yet at the station.** The criteria were built to
-as drafted and remain open to the operator's and Codex's review; AC7 is the ruling.
+the review fixes, then wait for Codex"), as `64a5bef5`. **Its commit review's P2 and codex-348's
+P2 are fixed and committed the same day ("commit both fixes, then wait for Codex"). Not yet at
+the station.** The criteria were built to as drafted and remain open to the
+operator's and Codex's review; AC7 is the ruling.
 **Outcome:** during an FT8 session on the station's rig, every transmission is watched for drive
 when the meter is known to be answering, including one that follows a receive slot in which the
 rig pushed no meter reading; a meter that answers nothing is still never reported as a dead
@@ -104,8 +106,9 @@ meter record.
 
 All seven can be shown offline with the bridge's fake rig; none needs a transmission.
 
-**What counts as an answer** (Claude's wording after codex-346; open to review): a decoded reading
-of a named meter (ALC, PO or SWR) received since the previous transmission ended. It is not matched
+**What counts as an answer** (Claude's wording after codex-346 and codex-348; open to review): a
+decoded reading of a named meter (ALC, PO or SWR) received while an FT8 capture is live, since the
+previous transmission ended and within the same capture session. It is not matched
 to a poll request: ADR 0064 matches answers by tag, never by arrival order. In the shipped
 definitions only the FTdx10 decodes such readings, and its poll asks for ALC and PO (`RM4;RM5;`);
 nothing asks for SWR (`RM6`). An SWR reading would set the flag but not end a loss episode, so
@@ -172,7 +175,7 @@ check of question 2 was not asked for; the build rests on the station log and th
 - **Gates:** `go vet` and `gofmt` clean; `go test ./internal/bridge -race` passes;
   `scripts/maintainability-metrics.sh` 0 regressions. `task ci:local` not yet run.
 - **Left as is (Claude's reading, not tested at the station):** an answer that stopped fewer
-  than 8 polls (about 2 s) before the key still arms; that is the notice's window. A key landing
+  than 8 written polls (about 2 s at the default interval) before the key still arms; that is the notice's window. A key landing
   between the observing and the publishing of the answer that ends a loss was first left here
   as the safe side; codex-347 showed it leaves that transmission unwatched, and it is fixed
   below.
@@ -213,6 +216,49 @@ check of question 2 was not asked for; the build rests on the station log and th
   - R14, P9's own reversion (the poll counted after its write): P9 still fails, as before the
     change to it.
   - R15, no reset at all: P8 (one notice for two episodes) and P9 fail, with PG5 and PG7.
+- **Gates:** `go vet` and `gofmt` clean; `go test ./internal/bridge -race` passes;
+  `scripts/maintainability-metrics.sh` 0 regressions. `task ci:local` not yet run.
+
+## Commit review of `64a5bef5`, P2 (2026-12-14; tests first; committed)
+
+- **The finding, verified.** `SetFt8CaptureLive(false)` (`meterpoll.go`) cleared the loss window
+  but kept `meterAnsweredSinceTx`. After a capture restart, an answer already written off by the
+  loss notice counted again at the arm gate until 8 new polls went unanswered. Capture stops when
+  the app's FT8 view loses its last subscriber or the capture loop ends
+  (`internal/ft8/service.go`); a CAT drop also resets everything through
+  `resetMeterObservation`, which is why the 10 logged losses never left this state behind.
+- **The change.** The answer evidence is scoped to the capture session that polled, like the loss
+  window: `SetFt8CaptureLive(false)` clears it too. The narrower alternative, clearing it only
+  when a loss had been established, was not taken: the scope rule is simpler. The watch arms again
+  on receipt of a fresh answer in the new session. (This first said "within one interval (250
+  ms)"; codex-348 corrected it: the interval is configurable, a busy tick is skipped and a
+  written poll can go unanswered.)
+- **Test** PG9 (`TestDriveWatch_CaptureRestartDiscardsPollEvidence`), three rows: answers
+  missing, then a capture restart, gives `no_meter`; a restart with no answer since gives
+  `no_meter`; a restart, then an answer, gives `armed`. RED: the first two rows failed on
+  `64a5bef5` (`armed`). Reversions in a temporary copy: R18, the answer kept across a restart,
+  fails rows 1 and 2; R19, cleared only after a loss, fails row 2.
+- **Gates:** `go vet` and `gofmt` clean; `go test ./internal/bridge -race` passes;
+  `scripts/maintainability-metrics.sh` 0 regressions. `task ci:local` not yet run.
+
+## codex-348 (2026-12-14; tests first; committed)
+
+- **The finding, verified.** The CAT read loop runs on when FT8 capture stops, and `observeMeter`
+  did not look at capture. The answer to a poll written just before capture stopped could be
+  decoded after `SetFt8CaptureLive(false)` had cleared the evidence, setting it again for the next
+  session: PG9 called stop and start back to back, so it missed this ordering.
+- **The change.** An answer sets the evidence only while an FT8 capture is live (`observeMeter`,
+  `meters.go`), the boundary the bridge can see: a decoded frame names its meter but carries no
+  capture session. The loss reset at observation is not gated, since capture's end already
+  clears the loss window.
+- **Tests.** PG9's row 4: capture stopped, a valid PO answer decoded in the gap, capture started,
+  nothing more, gives `no_meter`; RED on the tree before (`armed`). Every pollgate test that
+  models the poll answering now marks the capture live first (the test services run no pipeline,
+  so no poll is written).
+- **Reversions** (temporary copy, each restored and compared byte for byte): R20, the capture
+  gate removed, fails row 4. With the fixtures now live, R2 (not cleared at disarm), R3 (not
+  cleared at a reconnect) and R18 (kept across a restart) were run again: they fail PG2, PG4
+  and PG9's rows 1, 2 and 4, so those guards do not pass by the gate alone.
 - **Gates:** `go vet` and `gofmt` clean; `go test ./internal/bridge -race` passes;
   `scripts/maintainability-metrics.sh` 0 regressions. `task ci:local` not yet run.
 
