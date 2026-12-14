@@ -388,6 +388,15 @@
       "summary": "W-0031 is the defect in the country lookup: it answers from the longest prefix already held in the local table, so a held parent block (VK, SV, CT) files the separate DXCC entities inside it (Christmas Island, Crete, Madeira) under the parent. It records the diagnosis, the contacts corrected, the draft criteria and the ways to fix it."
     },
     {
+      "id": "work.w-0032",
+      "path": "docs/work/W-0032-drive-watch-after-a-quiet-receive-slot.md",
+      "class": "work-item",
+      "audiences": ["operator", "contributor", "agent"],
+      "topics": ["ft8", "rig", "drive-alarm", "safety"],
+      "scopes": ["internal/bridge/**", "internal/cat/rigs/**"],
+      "summary": "W-0032 is the gap in the FT8 drive watch: a transmission keyed after a receive slot in which the rig pushed no meter reading is not watched, because only a pushed frame counts as evidence that the meter is alive, although the meter poll was answering throughout. It records the three occurrences in the station log, the diagnosis from the code, the ways to fix it and draft criteria."
+    },
+    {
       "id": "work.dogfood-inbox",
       "path": "docs/dogfood-inbox.md",
       "class": "work-item",

@@ -304,6 +304,12 @@ func (s *Service) observeMeter(status cat.Status) {
 		if tag == "PO" && n > 0 {
 			s.pollPoPositiveAt = time.Now()
 		}
+		// Every tag but the pushed one is an answer to a meter read, and an answer
+		// of any value proves the meter answers — evidence for the arm gate alone
+		// (W-0032), never for the gap bookkeeping above.
+		if tag != meterPushedTag {
+			s.meterAnsweredSinceTx = true
+		}
 		if tag == meterPushedTag {
 			s.noteMeterPush()
 			if s.markMeterSeenLocked() {
@@ -535,6 +541,7 @@ func (s *Service) resetMeterObservation() {
 	// armed, so the previous instance's instrument-alive evidence must not carry
 	// over into the next transmission's drive check (drivealarm.go).
 	s.meterSeenSinceTx = false
+	s.meterAnsweredSinceTx = false // the same holds for answers to meter reads (W-0032)
 	// The answer-loss window is per-pipeline too: polls the old pipeline wrote
 	// cannot be answered by the new one, and dead reconnect time must not age
 	// the window (codex 2026-08-09 P3) — the first polls written after reopen

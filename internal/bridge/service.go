@@ -349,10 +349,17 @@ type Service struct {
 	// confirmTimeout, so a test can shorten it without a pending timer racing
 	// the restore of a global.
 	meterSeenSinceTx bool
-	driveLastMeterAt time.Time
-	driveAlarmed     bool
-	driveSilence     time.Duration
-	driveTimer       *time.Timer
+	// meterAnsweredSinceTx is the other instrument-alive evidence: an answer to a
+	// meter read (the ADR 0064 poll) has arrived since the last transmission
+	// ended. It counts at the arm gate ONLY (W-0032, operator 2026-12-14): the
+	// rig pushes on change, so a receive slot whose reading holds steady can push
+	// nothing while the poll goes on answering. The silence and gap measurement
+	// never read it (P4, meterpoll_test.go). Same scope as meterSeenSinceTx.
+	meterAnsweredSinceTx bool
+	driveLastMeterAt     time.Time
+	driveAlarmed         bool
+	driveSilence         time.Duration
+	driveTimer           *time.Timer
 
 	// driveWatchArmed records that THIS transmission is actually being watched, so
 	// a transmission that measured nothing is not mistaken for one that measured

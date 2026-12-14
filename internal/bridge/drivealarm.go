@@ -141,8 +141,13 @@ func (s *Service) armDriveWatch(gen uint64) {
 	// No evidence the instrument is alive: do not arm. Silence then means
 	// nothing, and an alarm would misattribute a broken instrument (dead CAT
 	// link, AI mode not armed, a rig that does not push RM) to a dead
-	// transmitter.
-	if !s.meterSeenSinceTx {
+	// transmitter. Either a push or an answer to a meter read counts: the rig
+	// pushes on change, and a receive slot whose reading held steady pushed
+	// nothing while the poll went on answering — three unwatched transmissions on
+	// the station, each with normal output (W-0032). An answer proves the
+	// instrument answers; the alarm itself still needs pushed silence AND no poll
+	// measuring output, so a dead drive alarms either way.
+	if !s.meterSeenSinceTx && !s.meterAnsweredSinceTx {
 		s.enterDriveWatchStateLocked(driveWatchNoMeter, gen)
 		return
 	}
@@ -312,6 +317,7 @@ func (s *Service) disarmDriveWatch() {
 	// that dies mid-session would otherwise stay "known good" for the rest of the
 	// session and alarm on every subsequent transmission.
 	s.meterSeenSinceTx = false
+	s.meterAnsweredSinceTx = false
 }
 
 // noteMeterPush records that the instrument spoke. Caller holds s.mu; called

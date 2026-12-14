@@ -235,7 +235,8 @@ func TestMeterPoll_AnswersDoNotFeedPushedStreamLiveness(t *testing.T) {
 		t.Fatalf("a poll answer refreshed driveLastMeterAt — the silence detector is masked")
 	}
 	if seenAfterAnswers {
-		t.Fatalf("a poll answer set meterSeenSinceTx — instrument-alive evidence must be pushed-stream only")
+		t.Fatalf("a poll answer set meterSeenSinceTx — the pushed-stream flag must stay push-only " +
+			"(answers have their own, meterAnsweredSinceTx, read at the arm gate alone: W-0032)")
 	}
 
 	s.observeMeter(meterFrame(t, "RM0033000")) // the pushed meter
