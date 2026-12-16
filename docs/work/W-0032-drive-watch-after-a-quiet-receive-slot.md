@@ -9,7 +9,8 @@ P2 are made and committed, with the missing-PO rule ruled the same day** ("keep 
 the review fixes, then wait for Codex"), as `64a5bef5`. **Its commit review's P2 and codex-348's
 P2 are fixed and committed the same day ("commit both fixes, then wait for Codex") as `26aa3281`;
 its commit review's P2 is accepted as reasoned by the operator, the reason committed beside the
-code. Not yet at the station.** The criteria were built to as drafted and remain open to the
+code. Pushed 2026-12-14 to `8f1c93d5` (hosted CI green); installed at the station 2026-12-16 as
+alpha.5.393; not yet used there.** The criteria were built to as drafted and remain open to the
 operator's and Codex's review; AC7 is the ruling.
 **Outcome:** during an FT8 session on the station's rig, every transmission is watched for drive
 when the meter is known to be answering, including one that follows a receive slot in which the
@@ -329,6 +330,27 @@ before the commit. Reversions in a temporary copy: R16 and R17 (the push-only ga
 
 **Under load** (48 busy loops on 24 cores; 4 copies of the race-built test binary, 40 runs each):
 PG3 to PG8, P8, P9 and the poll-witness tests passed in all 160 runs.
+
+## At the station (installed 2026-12-16)
+
+The operator deployed and reported "deployed". Checked locally and read-only, with no request to
+the station's daemon.
+- Before: `2.0.0~alpha.5.371.gd365ef2f` (W-0029 part 9's install). Its daemon stopped cleanly
+  at 16:37:16 CAT.
+- Now: both packages at `2.0.0~alpha.5.393.g8f1c93d5`, one install transaction, at 16:37:17
+  and 16:37:18 CAT. `rpm -V` of both exits 0. The `smd` user service has been active since
+  16:37:19 CAT with no restart by the service manager. No desktop app process was running at
+  the check; whether it was closed for the install was not checked.
+- What it brings: W-0032 (`dfef8211`, `64a5bef5`, `26aa3281`, `84ca5459`, `8f1c93d5`), all in
+  `internal/bridge`; the other commits since part 9's install are records. No migration file
+  changed.
+- The new daemon's log, to 16:37:31 CAT: it started, both databases' migrations completed and
+  their schemas verified, and it began listening. Its five warnings: three are logged on every
+  start of 366 and 371 too (the RTS/DTR notice, smcloud's plain HTTP, smcloud's identity
+  check), and two are the rig switched off between sessions ("went quiet", then
+  "unreachable").
+- Next, at the station: an FT8 session, read afterwards from `smd.log` as *What the station can
+  show* (under *Built*) says. Acceptance and close are the operator's.
 
 ## Questions for the operator (answered 2026-12-14)
 
