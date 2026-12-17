@@ -4,8 +4,10 @@
 criteria"), third in the backlog's functional order. It promotes inbox triage item 4 (the
 backup / restore / rebuild path; W-0014's parked "DB backup/restore/integrity UI"). The outcome
 and criteria below are Claude's draft, revised after codex-352 to codex-355 (criteria 2, 3, 6,
-8, 9 and a new 10; questions 1, 5 and 6; the inventory), **not ruled**; the decisions they need
-are listed for the operator. No code.
+8, 9 and a new 10; questions 1, 5 and 6; the inventory); the criteria are **not ruled**. The
+operator ruled on all eight questions on 2026-12-17; two smaller points remain open (Operator
+rulings, below). Rebuilding a station that has no
+backup, and an on-demand integrity check, were ruled out of this item (Q8). No code.
 **Outcome (draft):** the operator can take a backup of the whole station at any time, without
 stopping the daemon or interrupting operating, and can restore it, on this computer or on a new
 install, so that Station Manager starts with every logbook, contact, setting, credential,
@@ -74,9 +76,10 @@ operator's; nothing was changed.
 
 ## Acceptance criteria (drafted; not ruled; the mechanism is not chosen)
 
-1. **Complete.** A backup holds everything the operator rules in (Q1). It holds every archive in
-   the catalogue wherever it lives, and records when it was taken and by which build. A catalogued
-   archive that cannot be read fails the backup, naming it; there is no silent partial backup.
+1. **Complete.** A backup holds everything the operator ruled in (Q1, ruled 2026-12-17). It holds
+   every archive in the catalogue wherever it lives, and records when it was taken and by which
+   build. A catalogued archive that cannot be read fails the backup, naming it; there is no silent
+   partial backup.
 2. **Consistent while running, as one station.** Taken while the daemon runs, including during an
    FT8 run that is logging contacts, each database in the backup is a consistent copy that passes
    SQLite's integrity check, never a live file copy. The backup is also consistent as a station:
@@ -90,8 +93,9 @@ operator's; nothing was changed.
    Observable: with the backup's destination stalled, a contact logged meanwhile is committed
    together with its queue rows. Any timing tolerance is the operator's.
 4. **Checked and whole.** A backup checks itself before it is reported done. A failed or
-   interrupted backup leaves nothing that looks like a finished backup. The operator is told where
-   the backup is and how large it is.
+   interrupted backup's own unfinished files are cleaned up, and it leaves nothing that looks like
+   a finished backup. A completed backup is never removed by Station Manager (Q3, ruled
+   2026-12-17). The operator is told where the backup is and how large it is.
 5. **Private.** A backup holds credentials. It is written owner-only (file 0600, directory
    0700), says that it holds credentials, and is never sent anywhere by Station Manager.
 6. **Restores to a working station.** Restored on this computer or on a new install, with the same
@@ -129,7 +133,45 @@ operator's; nothing was changed.
    restart and while new contacts are logged. A bound logbook that cannot be checked is reported
    as unchecked. How each divergence is resolved is the operator's (codex-353).
 
-## Questions for the operator (not decided here)
+## Operator rulings (2026-12-17)
+
+The operator, in chat: "accept your recommendations on 1, 2, 7 and 8. On 3 & 4, later we can add
+auto-backup scheduling and use destination. 6 - go with recommendation". Then, on the points left
+open: "~/sm-backup is a good default, SMD NEVER removes backups. smd restore should be a
+deliberate use action - always". Then: "go with (b) on 5, 'never removes' means a completed
+previously successful backup - it still needs to clean up its own rubbish or failed attempts. For
+instance, a user could decided to remove all by the last backup file and then find that it is
+corrupted and can't be used".
+
+- **Q1, what is in a backup: as recommended.** `config.json`, every QSO archive, `evidence.db`,
+  `reference.db`, the `modes.json` and `dxcc-entities.json` overrides when present, and
+  `pskreporter.id`. Left out: the logs, exports, summaries, the desktop identity and credential,
+  and the desktop profile.
+- **Q2, how it is run: as recommended.** A command first; the app later.
+- **Q3 and Q4, when and where: automatic scheduling and a destination the operator chooses come
+  later.** The first version takes a backup on demand only (Claude's reading of the ruling; the
+  operator's answers on the default place and on removal were given within it). The default
+  place is `~/sm-backup`. Station Manager never removes a completed, successful backup: it stays
+  until the operator removes it. A backup does clean up its own failed attempts and unfinished
+  files (criterion 4). The operator's reason: an unfinished file left looking like a backup could
+  be the one kept when the operator removes all but the latest, and then prove unusable.
+- **Q6, restore and SM Cloud: as recommended.** Divergence from SM Cloud is reported before any
+  upload is released (criterion 10), and how each divergence is resolved is the operator's. The
+  station restore never runs `smd restore` (the SM Cloud restore): running it is always the
+  operator's deliberate action, so the restore at most points to it. Still open, now that
+  forwarding is held after a restore (Q5): may the operator release uploads while a bound logbook
+  could not be checked (SM Cloud unreachable), and for which destinations?
+- **Q7, encryption: as recommended.** Plain and owner-only (criterion 5); encryption only for a
+  concrete need, such as copies kept off this computer.
+- **Q8, scope: as recommended.** An on-demand integrity check and rebuilding a station that has no
+  backup are both out of W-0033; rebuilding from SM Cloud stays as `install.md` documents it.
+- **Q5, restore and the upload queue: (b), as recommended.** The queue is restored as it was, with
+  forwarding held until the operator releases it. The hold is its own state, not a disabled
+  binding, and meets the conditions under Q5 below: it survives restarts and another archive's
+  activation, covers the SM Cloud reconciler, and is tested through two starts. Still open:
+  whether the hold also holds evidence sync.
+
+## Questions for the operator (as asked; the rulings are above)
 
 1. **What is in a backup?** Required: `config.json` and every QSO archive. To rule: `evidence.db`
    (73 MB now, up to 500 MiB), `reference.db` (a refillable cache), and whether exports, logs or the
