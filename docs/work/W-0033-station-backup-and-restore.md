@@ -3,9 +3,9 @@
 **Status:** Opened 2026-12-17 on the operator's direction ("yes, draft the backup and restore
 criteria"), third in the backlog's functional order. It promotes inbox triage item 4 (the
 backup / restore / rebuild path; W-0014's parked "DB backup/restore/integrity UI"). The outcome
-and criteria below are Claude's draft, revised after codex-352, codex-353 and codex-354
-(criteria 2, 3, 6, 8, 9 and a new 10; questions 1, 5 and 6; the inventory), **not ruled**; the decisions they need are listed for
-the operator. No code.
+and criteria below are Claude's draft, revised after codex-352 to codex-355 (criteria 2, 3, 6,
+8, 9 and a new 10; questions 1, 5 and 6; the inventory), **not ruled**; the decisions they need
+are listed for the operator. No code.
 **Outcome (draft):** the operator can take a backup of the whole station at any time, without
 stopping the daemon or interrupting operating, and can restore it, on this computer or on a new
 install, so that Station Manager starts with every logbook, contact, setting, credential,
@@ -64,13 +64,13 @@ modifier and the rig context (`frontend/app/src`, `localStorage` keys).
 
 **Found while taking the inventory:** `config.json.pre-evidence` is mode 0644 in a data directory
 that is 0755. It dates from 2026-08-10; whether it holds credentials was not checked (it was not
-opened). Other unprivileged accounts cannot reach it by that path: the home directory is 0700,
-and a path is readable only with search permission on every directory above it
-(path_resolution(7)); only the home directory's mode was checked (codex-353 narrowed this). The
-computer has one regular account. So the exposure is latent: it would matter only if the file were copied, for
-example into a backup, or the home directory opened (codex-352 corrected the first wording, "so
-any local account can read it"). `config.json` itself is 0600, and `db/` is 0700. What to do with
-it is the operator's; nothing was changed.
+opened). Other unprivileged accounts cannot reach it by that path: the home directory is 0700, and a
+path is readable only with search permission on every directory above it (path_resolution(7)); only
+the home directory's mode was checked (codex-353 narrowed this). The computer has one regular
+account. So the exposure is latent: it would matter only if the file were copied, for example into a
+backup, or the home directory opened (codex-352 corrected the first wording, "so any local account
+can read it"). `config.json` itself is 0600, and `db/` is 0700. What to do with it is the
+operator's; nothing was changed.
 
 ## Acceptance criteria (drafted; not ruled; the mechanism is not chosen)
 
@@ -94,18 +94,19 @@ it is the operator's; nothing was changed.
    the backup is and how large it is.
 5. **Private.** A backup holds credentials. It is written owner-only (file 0600, directory
    0700), says that it holds credentials, and is never sent anywhere by Station Manager.
-6. **Restores to a working station.** Restored on this computer or on a new install, with the
-   same build or a newer one, the station starts with the same logbooks and contact counts,
-   settings, credentials, destination bindings, archives (the same one active) and pending
-   uploads as at the backup. Checked by identity, not by count alone, after the first start:
-   archive UUIDs, the active archive and the default logbook, logbook identities and the queue's
-   contents. The queue is checked as captured, before startup's recovery, and each change that
-   recovery makes is accounted for: an `in_progress` upload reset to pending, a credential-
-   rejected one re-armed, rows for a disabled or absent binding discarded
-   (`cmd/smd/lifecycle_adapters.go:845-921`; codex-354). A newer build brings an older backup's files up to its
-   own schema and config version, as at any upgrade. External archives and old layouts of the
-   station-global stores are covered, including an external archive whose path no longer exists
-   on the new install.
+6. **Restores to a working station.** Restored on this computer or on a new install, with the same
+   build or a newer one, the station starts with the same logbooks and contact counts, settings,
+   credentials, destination bindings, archives (the same one active) and pending uploads as at the
+   backup. Checked by identity, not by count alone, after the first start: archive UUIDs, the active
+   archive and the default logbook, logbook identities and the queue's contents. The queue is
+   checked as captured, before startup's recovery, and each change that recovery makes is accounted
+   for: an `in_progress` upload reset to pending, a credential-rejected one re-armed (only for an
+   enabled binding whose account resolves), rows for a disabled or absent binding discarded, and
+   rows for an enabled binding whose account cannot be resolved kept
+   (`cmd/smd/lifecycle_adapters.go:845-921`, `cmd/smd/archive_bindings.go:140-180`; codex-354,
+   codex-355). A newer build brings an older backup's files up to its own schema and config version,
+   as at any upgrade. External archives and old layouts of the station-global stores are covered,
+   including an external archive whose path no longer exists on the new install.
 7. **Refuses what it cannot restore, before changing anything.** A backup from a newer build, or
    one that fails its check, is refused with the reason, and the station is left as it was.
 8. **A restore can be undone, and is never left half done.** Before a restore replaces the
@@ -131,13 +132,13 @@ it is the operator's; nothing was changed.
 ## Questions for the operator (not decided here)
 
 1. **What is in a backup?** Required: `config.json` and every QSO archive. To rule: `evidence.db`
-   (73 MB now, up to 500 MiB), `reference.db` (a refillable cache), and whether exports, logs or
-   the desktop profile are wanted; also the `modes.json` and `dxcc-entities.json` overrides when
+   (73 MB now, up to 500 MiB), `reference.db` (a refillable cache), and whether exports, logs or the
+   desktop profile are wanted; also the `modes.json` and `dxcc-entities.json` overrides when
    present, and `pskreporter.id`. Claude's recommendation: `config.json`, every archive,
    `evidence.db`, `reference.db`, any override present and `pskreporter.id` (11 bytes, and PSK
-   Reporter asks a sender to keep it constant); leave out the logs, exports, summaries, the desktop identity
-   and credential (a start makes new ones), and the desktop profile (preferences that come back
-   with use).
+   Reporter asks a sender to keep it constant); leave out the logs, exports, summaries, the desktop
+   identity and credential (a start makes new ones), and the desktop profile (preferences that come
+   back with use).
 2. **How is it run?** A command first, the app later (functional first, UI after), or the app
    from the start? `smd restore` already names the SM Cloud restore, so the names need care.
    Claude's recommendation: a command first.
@@ -156,8 +157,9 @@ it is the operator's; nothing was changed.
    reconciler; whether it also holds evidence sync is a separate choice (codex-352). A hold that
    only stops the workers can still lose work, because startup's recovery runs before any worker
    starts: it resets `in_progress` rows, re-arms credential-rejected ones and discards rows for a
-   disabled or absent binding. Tested through two starts: every captured job is accounted for,
-   and nothing is sent before release (codex-354).
+   disabled or absent binding. Tested through two starts, with an enabled binding whose account
+   cannot be resolved kept apart from a disabled or absent one: every captured job is accounted
+   for, and nothing is sent before release (codex-354, codex-355).
 6. **Restore and SM Cloud.** After an older backup is restored, SM Cloud may hold later contacts
    of bound logbooks; `smd restore` can bring them back by identity (`install.md`). Should the
    restore point to it, or run it? A later edit can be lost, read from the code and not
