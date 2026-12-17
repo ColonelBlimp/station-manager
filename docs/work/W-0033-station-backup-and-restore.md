@@ -98,16 +98,16 @@ operator's; nothing was changed.
    unsent and not quarantined, open loss intervals included; quarantined evidence and evidence with
    sync turned off are reported and kept, separately, and do not block (ruled 2026-12-17, (e)). "SM
    Cloud required" at a backup means each bound logbook's contacts match SM Cloud's copy, so that a
-   backup is taken in step with it (ruled 2026-12-17, (f)). Two evidence cases need handling before
-   this criterion can be accepted (codex-360, read from the code and not exercised): a loss interval
-   can be held only in memory, and is written at a clean stop after sync has stopped, so a clean
-   count taken before the stop can be stale; and a crash during capped capture can leave an unsealed
-   row that nothing seals at the next start, which would block every backup and restore with sync
-   on. So the check reads the daemon's live loss accumulator as well as the files, rechecks the
-   stopped files before anything is replaced, and needs a safe way to close and send an abandoned
-   open row first, never offering an interval that is still changing. Sealing is best-effort: a
-   failed write on a change of reason keeps the interval in memory and folds the new loss into it,
-   and a failed write at shutdown only logs a warning before the database is closed
+   backup is taken in step with it (ruled 2026-12-17, (f)). Two evidence cases must be handled, and
+   tested, when this is built (codex-360, read from the code and not exercised): a loss interval can
+   be held only in memory, and is written at a clean stop after sync has stopped, so a clean count
+   taken before the stop can be stale; and a crash during capped capture can leave an unsealed row
+   that nothing seals at the next start, which would block every backup and restore with sync on. So
+   the check reads the daemon's live loss accumulator as well as the files, rechecks the stopped
+   files before anything is replaced, and needs a safe way to close and send an abandoned open row
+   first, never offering an interval that is still changing. Sealing is best-effort: a failed write
+   on a change of reason keeps the interval in memory and folds the new loss into it, and a failed
+   write at shutdown only logs a warning before the database is closed
    (`internal/evidence/service.go:515-519,1294-1324`). So, with sync on, a zero count in the stopped
    files does not clear a live interval the daemon reported before the stop; the criterion's tests
    include that failure (codex-362). The daemon confirms the station idle, since files cannot: no
@@ -118,11 +118,13 @@ operator's; nothing was changed.
    queued between the check and the copy, that copy is rejected (codex-358). There must also be room
    for the staging copy and the undo copy on each filesystem involved, external archives included
    (ruled 2026-12-17). A restore requires the daemon stopped: it refuses while `smd` runs and names
-   the command to stop it, and the operator stops it (ruled 2026-12-17). Otherwise it refuses before
-   changing anything, naming each blocker and what clears it. The daemon's remaining work is not
-   blocked by a backup: with the backup's destination stalled, that work goes on. Any timing
-   tolerance is the operator's. This replaces "Never in the way", which assumed a backup taken while
-   operating and asked that it not delay logging or FT8 transmit timing.
+   the command to stop it, and the operator stops it (ruled 2026-12-17). Once `smd` has stopped, the
+   restore relies on the files alone, checked with other writers kept out; it never starts the
+   daemon for a reading and needs no record of how the last run ended (ruled 2026-12-17). Otherwise
+   it refuses before changing anything, naming each blocker and what clears it. The daemon's
+   remaining work is not blocked by a backup: with the backup's destination stalled, that work goes
+   on. Any timing tolerance is the operator's. This replaces "Never in the way", which assumed a
+   backup taken while operating and asked that it not delay logging or FT8 transmit timing.
 4. **Checked and whole.** A backup checks itself before it is reported done. A failed or
    interrupted backup's own unfinished files are cleaned up, and it leaves nothing that looks like
    a finished backup. A completed backup is never removed by Station Manager (Q3, ruled
@@ -417,11 +419,38 @@ Claude's recommendation on the daemon: yes, stopped for the whole restore. The r
 database files, which a running daemon holds open and keeps writing in the background (evidence
 capture, upload bookkeeping, the SM Cloud reconciler). `smd restore`, which the recovery uses,
 already needs the daemon stopped (`install.md`), and the startup guard (d) presumes it stays down
-until the recovery completes. With the daemon stopped, Station Manager cannot key, so "nothing
-keyed" reduces to "the daemon is not running", and the queue and evidence checks read settled files.
-A fresh install has no daemon to stop. The restore refuses while `smd` runs and names the command to
-stop it, rather than stopping it itself, so that the stop stays the operator's deliberate step.
-Codex supports requiring it (codex-360).
+until the recovery completes. With the daemon stopped, Station Manager cannot start a transmission,
+and the queue and evidence checks read settled files. (Corrected after codex-363: this first said
+that "nothing keyed" then reduces to "the daemon is not running". Stopping does not show that an
+earlier transmission was confirmed off: the bridge can stop with a TX confirmation unresolved,
+`internal/bridge/service.go:844-862`.) A fresh install has no daemon to stop. The restore refuses
+while `smd` runs and names the command to stop it, rather than stopping it itself, so that the stop
+stays the operator's deliberate step. Codex supports requiring it (codex-360).
+
+**What a restore checks once smd is stopped (after codex-363; ruled 2026-12-17: the stopped files
+alone).** Codex and Claude agree that the live checks of criterion 3 run before the operator stops
+`smd`, and that the restore never starts the daemon to get a reading. They differ on what the
+restore relies on after the stop.
+
+- **Codex's reading:** the existing shutdown path records how that daemon run ended (TX, FT8,
+  in-flight work, evidence), and the restore checks that this record belongs to the last run, since
+  a check taken before the stop can go stale. A failed check blocks the restore but never the stop.
+  After a crash, or with no shutdown record, the restore reports the state as unknown and refuses
+  until an explicit recovery.
+- **Claude's reading:** once `smd` has stopped, whatever is not in the files no longer exists
+  anywhere, so refusing the restore cannot save it. The files, checked with the daemon stopped and
+  other writers kept out, are the whole truth for the data: work cut short shows there as a row not
+  `uploaded` or an unsealed loss interval, and blocks as criterion 3 already says. A loss interval
+  whose last write failed was lost at the stop either way, and is a reason to report, not to refuse.
+  A restore does not touch the rig, so a TX confirmation left unresolved at the stop is a matter for
+  the rig's own safety handling rather than a reason to keep old files (whether such a stop is shown
+  to the operator is not checked). After a crash the operator starts `smd`, lets it finish its work,
+  stops it, and restores; that is the explicit recovery, and it needs no shutdown record. Claude
+  recommends this reading, as one simple check rather than a second record that must be kept true.
+
+The question for the operator was whether a restore relies on the stopped files alone (Claude), or
+also needs the last run's own record of how it ended (Codex). Ruled 2026-12-17, Claude's reading
+(the operator: "go with your recommendation, stopped files alone").
 
 ## Questions for the operator (as asked; the rulings are above)
 
