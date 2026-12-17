@@ -403,7 +403,7 @@
       "audiences": ["operator", "contributor", "agent"],
       "topics": ["backup", "restore", "station-data"],
       "scopes": ["cmd/smd/**", "internal/archive/**", "internal/database/sqlite/**"],
-      "summary": "W-0033 is a supported backup and restore of the whole station: what the station holds and what each part costs if lost, why the SM Cloud copy is not a station backup, draft acceptance criteria (complete, consistent as one station, refused unless the station is quiet, private, restorable to a working station), the operator's rulings of 2026-12-17 on what a backup holds, how and when it is run, where it goes and that a completed backup is never removed, the upload queue held after a restore, SM Cloud, encryption and scope, and the points still open."
+      "summary": "W-0033 is a supported backup and restore of the whole station: what the station holds and what each part costs if lost, why the SM Cloud copy is not a station backup, draft acceptance criteria (complete, consistent as one station, refused unless the station is quiet, private, restorable to a working station), the operator's rulings of 2026-12-17 on what a backup holds, how and when it is run, where it goes and that a completed backup is never removed, the preconditions for a backup or restore (the app closed, nothing keyed, nothing queued, SM Cloud reachable), SM Cloud and what happens when it and a backup differ, encryption and scope."
     },
     {
       "id": "work.dogfood-inbox",

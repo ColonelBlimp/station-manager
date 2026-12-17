@@ -3,17 +3,18 @@
 **Status:** Opened 2026-12-17 on the operator's direction ("yes, draft the backup and restore
 criteria"), third in the backlog's functional order. It promotes inbox triage item 4 (the backup /
 restore / rebuild path; W-0014's parked "DB backup/restore/integrity UI"). The outcome and criteria
-below are Claude's draft, revised after codex-352 to codex-355 (criteria 2, 3, 6, 8, 9 and a new 10;
-questions 1, 5 and 6; the inventory); the criteria are **not ruled**. The operator ruled on all
-eight questions on 2026-12-17; two smaller points remain open (Operator rulings, below). The same
-day the operator adopted a quiet-station precondition, the app closed and nothing keyed (criterion
-3); the rest of that discussion is open. Rebuilding a station that has no backup, and an on-demand
-integrity check, were ruled out of this item (Q8). No code.
+below are Claude's draft, revised after Codex's reviews codex-352 to codex-359 and after the
+operator's rulings; the criteria themselves are **not ruled**. On 2026-12-17 the operator ruled on
+all eight questions (Operator rulings, below), adopted a quiet-station precondition, the app closed
+and nothing keyed (criterion 3), and ruled the rest of that discussion, including what follows when
+SM Cloud and a backup differ. Rebuilding a station that has no backup, and an on-demand integrity
+check, were ruled out of this item (Q8). No code.
 **Outcome (draft):** the operator can take a backup of the whole station whenever the station is
 quiet (the app closed and nothing keyed; ruled 2026-12-17), and can restore it, on this computer or
 on a new install, so that Station Manager starts with every logbook, contact, setting, credential,
-destination binding, archive and pending upload it held when the backup was taken. A restore says
-plainly what it cannot bring back.
+destination binding and archive it held when the backup was taken; a backup holds no pending
+upload, since nothing may be queued when it is taken. A restore says plainly what it cannot bring
+back.
 
 **Nearest confusable outcomes:**
 1. **The SM Cloud copy.** `smd restore` and `smd provision` bring back QSO data only, and only
@@ -89,13 +90,24 @@ operator's; nothing was changed.
    pending archive to activate it (`ResolveEffective`, `internal/archive/paths.go:49`) and applies
    a pending default change (`reconcileDefaultChange`, `cmd/smd/default_change.go:116`), so
    recording one is not enough (codex-353).
-3. **Refuses unless the station is quiet.** A backup or a restore goes ahead only while the
-   operating app is closed and the TX controller is idle (ruled 2026-12-17), and under the further
-   preconditions the operator rules (the discussion below). Otherwise it refuses before changing
-   anything, naming each blocker and what clears it. The daemon's remaining work is not blocked
-   by a backup: with the backup's destination stalled, that work goes on. Any timing tolerance is
-   the operator's. This replaces "Never in the way", which assumed a backup taken while operating
-   and asked that it not delay logging or FT8 transmit timing.
+3. **Refuses unless the station is quiet.** A backup or a restore goes ahead only when, as ruled on
+   2026-12-17: the operating app is closed and nothing is keyed; nothing is queued anywhere; and SM
+   Cloud can be reached. "Nothing queued anywhere" means every upload row is `uploaded`, in every
+   archive (Claude's reading, not corrected by the operator), and no evidence row with sync on is
+   unsent and not quarantined, open loss intervals included; quarantined evidence and evidence with
+   sync turned off are reported and kept, separately, and do not block (ruled 2026-12-17, (e)). "SM
+   Cloud required" at a backup means each bound logbook's contacts match SM Cloud's copy, so that a
+   backup is taken in step with it (ruled 2026-12-17, (f)). The daemon confirms the station idle,
+   since files cannot: no keying and no uncertain TX (`TxActive` leaves uncertain TX out,
+   `internal/bridge/service.go:930-942`), no FT8 arm (an arm outlives the app's exit for the
+   presence grace, `internal/ft8/presence.go`), and no work in flight. An archive whose queue cannot
+   be read blocks, as unknown; a fresh install has nothing queued. If the app reopens or a row is
+   queued between the check and the copy, that copy is rejected (codex-358). Further preconditions
+   Claude proposed (discussion below) are not ruled. Otherwise it refuses before changing anything,
+   naming each blocker and what clears it. The daemon's remaining work is not blocked by a backup:
+   with the backup's destination stalled, that work goes on. Any timing tolerance is the operator's.
+   This replaces "Never in the way", which assumed a backup taken while operating and asked that it
+   not delay logging or FT8 transmit timing.
 4. **Checked and whole.** A backup checks itself before it is reported done. A failed or
    interrupted backup's own unfinished files are cleaned up, and it leaves nothing that looks like
    a finished backup. A completed backup is never removed by Station Manager (Q3, ruled
@@ -104,17 +116,19 @@ operator's; nothing was changed.
    0700), says that it holds credentials, and is never sent anywhere by Station Manager.
 6. **Restores to a working station.** Restored on this computer or on a new install, with the same
    build or a newer one, the station starts with the same logbooks and contact counts, settings,
-   credentials, destination bindings, archives (the same one active) and pending uploads as at the
-   backup. Checked by identity, not by count alone, after the first start: archive UUIDs, the active
-   archive and the default logbook, logbook identities and the queue's contents. The queue is
-   checked as captured, before startup's recovery, and each change that recovery makes is accounted
-   for: an `in_progress` upload reset to pending, a credential-rejected one re-armed (only for an
-   enabled binding whose account resolves), rows for a disabled or absent binding discarded, and
-   rows for an enabled binding whose account cannot be resolved kept
-   (`cmd/smd/lifecycle_adapters.go:845-921`, `cmd/smd/archive_bindings.go:140-180`; codex-354,
-   codex-355). A newer build brings an older backup's files up to its own schema and config version,
-   as at any upgrade. External archives and old layouts of the station-global stores are covered,
-   including an external archive whose path no longer exists on the new install.
+   credentials, destination bindings and archives (the same one active) as at the backup, or as the
+   backup plus SM Cloud's confirmed changes after a recovery, and no upload row other than
+   `uploaded`. Checked by identity, not by count alone, after the first start: archive UUIDs, the
+   active archive and the default logbook, and logbook identities. (The accounting for a captured
+   queue through startup's recovery, from codex-354 and codex-355, no longer arises: nothing is
+   queued when a backup is taken.) Where SM Cloud's confirmed changes are then recovered (discussion
+   below), the restored contacts are checked against the backup before that recovery, and the first
+   start is checked against the backup plus exactly the confirmed changes: by UUID, tombstone,
+   preserved upload history and no pending work. A count alone cannot show it: one addition and one
+   deletion in a logbook leave the count unchanged even if the recovery did nothing (codex-359). A
+   newer build brings an older backup's files up to its own schema and config version, as at any
+   upgrade. External archives and old layouts of the station-global stores are covered, including an
+   external archive whose path no longer exists on the new install.
 7. **Refuses what it cannot restore, before changing anything.** A backup from a newer build, or
    one that fails its check, is refused with the reason, and the station is left as it was.
 8. **A restore can be undone, and is never left half done.** Before a restore replaces the
@@ -125,18 +139,24 @@ operator's; nothing was changed.
    reports the backup's cutoff (when it was taken), and separates what it could check from what
    it could not: contacts logged since may be in SM Cloud for bound logbooks, and uploads sent
    since are unknown (Q5).
-10. **Reports divergence from SM Cloud before uploads resume.** Where SM Cloud holds a newer
-   version of a restored contact, or a deletion of it, it is reported before any upload is
-   released (Q6). The comparison is against the backup's own versions (each restored contact's
-   UUID, revision, `modified_at` and deletion state as restored), not the current rows: a local
-   edit made after the restore raises the revision and stamps the time (the trigger in log
-   migration 0006), so the current row can outrank the cloud's newer edit and hide it, and a
-   local deletion is queued as a delete whatever the cloud's version when the cloud row exists
-   and is live (`diffManifests`). The
-   check is read-only, since the reconciler enqueues repairs. It is reported again across a
-   restart and while new contacts are logged. A bound logbook that cannot be checked is reported
-   as unchecked. How each divergence is resolved is the operator's (codex-353).
-
+10. **Compares the backup with SM Cloud before changing anything.** SM Cloud is required at a
+   restore (ruled 2026-12-17). Before the restore changes anything, the backup is compared with SM
+   Cloud, read-only: each account, archive and logbook by identity, then each contact by UUID,
+   tombstones included. A contact matches only when its whole record does, as provisioning checks
+   it: identity, logbook, revision, `modified_at`, deletion time and payload (`checkRoundTrip`,
+   `internal/archive/provision.go`); revision, time and a deletion flag alone can hide different
+   contents (codex-358). Each difference is reported by kind: on one side only, newer on either
+   side, or a conflict at an equal version. A read that fails, is incomplete or covers the wrong
+   scope is unchecked, never a match. An unbound logbook, a verified empty copy and a missing bound
+   copy are told apart: a binding with no contacts may never have created a cloud logbook, since the
+   identity upload refuses an empty batch (`internal/cloud/server/identity.go:190`). Cloud archives
+   or logbooks outside the backup are reported separately. The comparison uses the backup's own
+   versions, not the reconciler, which hashes only live rows and enqueues repairs; and it is made
+   before the restore, since after it a local edit raises the revision and stamps the time (the
+   trigger in log migration 0006), so a current row can outrank SM Cloud's newer edit and hide it
+   (codex-353). What follows a difference was ruled on 2026-12-17 (discussion below): the restore
+   refuses on any difference other than a verified SM Cloud advance, and verified advances are
+   reported for the operator's confirmation, checked again before files are replaced.
 ## Operator rulings (2026-12-17)
 
 The operator, in chat: "accept your recommendations on 1, 2, 7 and 8. On 3 & 4, later we can add
@@ -162,9 +182,10 @@ corrupted and can't be used".
 - **Q6, restore and SM Cloud: as recommended.** Divergence from SM Cloud is reported before any
   upload is released (criterion 10), and how each divergence is resolved is the operator's. The
   station restore never runs `smd restore` (the SM Cloud restore): running it is always the
-  operator's deliberate action, so the restore at most points to it. Still open, now that
-  forwarding is held after a restore (Q5): may the operator release uploads while a bound logbook
-  could not be checked (SM Cloud unreachable), and for which destinations?
+  operator's deliberate action, so the restore at most points to it. The point left open here,
+  releasing uploads while a logbook could not be checked, no longer arises: SM Cloud is required at
+  a restore (discussion (3)), and divergence is reported before the restore changes anything
+  (criterion 10).
 - **Q7, encryption: as recommended.** Plain and owner-only (criterion 5); encryption only for a
   concrete need, such as copies kept off this computer.
 - **Q8, scope: as recommended.** An on-demand integrity check and rebuilding a station that has no
@@ -172,10 +193,12 @@ corrupted and can't be used".
 - **Q5, restore and the upload queue: (b), as recommended.** The queue is restored as it was, with
   forwarding held until the operator releases it. The hold is its own state, not a disabled
   binding, and meets the conditions under Q5 below: it survives restarts and another archive's
-  activation, covers the SM Cloud reconciler, and is tested through two starts. Still open:
-  whether the hold also holds evidence sync.
+  activation, covers the SM Cloud reconciler, and is tested through two starts. **Superseded the
+  same day:** the operator dropped the hold ("drop the restore hold"; discussion (5)). A backup's
+  queue is now always empty, and SM Cloud is compared before a restore changes anything, so there
+  is nothing for a hold to keep. Whether it held evidence sync no longer arises.
 
-## Discussion: a quiet station as a precondition (2026-12-17; open)
+## Discussion: a quiet station as a precondition (2026-12-17; ruled)
 
 The operator, in chat: "Backup/restore can be complicated, therefore, as much as is possible should
 be mandated for a backup/restore to go ahead. For instance, SMC must be available, nothing queued
@@ -236,7 +259,131 @@ operating signal; (5) whether the Q5 hold is still wanted once the restored queu
 
 **Ruled 2026-12-17** (the operator: "adopt the quiet-station requirement, app closed and nothing
 keyed"): (1) adopted, so the outcome and criteria 2 and 3 now say so; (4) the operating signal
-is the app closed and the TX controller idle. Open: (2), (3) and (5).
+is the app closed and the TX controller idle. (3) and (5) were ruled later the same day, below.
+
+**Ruled 2026-12-17, (2)** (the operator: "The current state of SMD counts as okay to
+backup/restore - check it, nothing queued anywhere"): nothing queued anywhere. Claude's reading,
+open to correction: every upload row not yet `uploaded` counts, `failed` ones included, in every
+archive, open or not, and so does evidence not yet synced to SM Cloud.
+
+**The station checked against it** (2026-12-17, 12:53 CAT; read-only: process list, SQLite opened
+read-only, single values read from `config.json`, `smd.log` message names and times; no request
+to the daemon). The station qualified:
+- `smd` running (alpha.5.393), the desktop app not running;
+- FT8 TX disarmed at 08:42:25 CAT, the last TX at 08:42:13, and nothing keyed since in `smd.log`;
+- the upload queue in both archives (`db/station-manager.db` and the one managed archive): every
+  row `uploaded`, none `pending`, `in_progress` or `failed`;
+- evidence sync on, and no unsynced or quarantined row in any of its five tables (the fifth,
+  `loss_intervals`, was missed at first and counted at 13:35 CAT: no rows; codex-358); the last
+  captured slot was 08:43:15 CAT, so capture has been idle since the session;
+- no pending archive, activation or default-logbook change in `config.json`.
+
+What files cannot show: work held only in memory, such as a PSK Reporter batch, and the TX
+controller's live state. With the app closed and the rig idle there is none to expect, but the
+precondition check, when built, has to ask the daemon rather than read files.
+
+**Ruled 2026-12-17, (3) and (5)** (the operator: "SM Cloud required at both, drop the restore
+hold"): SM Cloud is required at a backup and at a restore (criteria 3 and 10), and the restore hold
+is dropped (Q5's ruling is superseded).
+
+### When SM Cloud and a backup differ (2026-12-17; ruled)
+
+The operator, in the same message: "What do we do if SMC is out of sync with a backup?"
+
+Claude's proposal, not ruled. A backup now matches SM Cloud when it is taken, so a difference found
+at a restore is one of two kinds:
+- **SM Cloud is ahead:** contacts logged, edited or deleted after the backup. Expected whenever time
+  has passed, and the usual case after a lost disk.
+- **SM Cloud disagrees in a way time cannot explain:** the backup holds a contact SM Cloud never
+  had, or a newer version than SM Cloud's; SM Cloud has no copy of a bound logbook; or the backup's
+  SM Cloud account or archive is not the one SM Cloud answers for. That points to the wrong backup,
+  the wrong account or a fault in SM Cloud.
+
+Proposed handling:
+1. The second kind refuses the restore before anything changes, naming each difference.
+2. The first kind is reported before anything changes, per logbook and per kind (logged, edited or
+   deleted since the backup), and the restore goes ahead only on the operator's confirmation.
+   Refusing it outright would leave an operator whose disk has failed with no way back.
+3. After such a restore the daemon stays stopped, and the report names `smd restore` as the next
+   step, which the operator runs (Q6) before starting the daemon; it needs the daemon stopped
+   (`install.md`).
+4. `smd restore` only fills gaps today: a contact the station holds, live or deleted, is skipped
+   ("restore never overwrites", `internal/qsoservice/restore.go:66-75`). It brings back contacts
+   logged since the backup, but not edits or deletions made since. Those would then differ for good:
+   the reconciler leaves a newer SM Cloud row untouched, and a later local edit could overwrite SM
+   Cloud's newer one (Q6). Claude proposes extending `smd restore` to take SM Cloud's newer version
+   or deletion of a contact the station holds when nothing is queued for that contact, still only as
+   the operator's deliberate command. Straight after a station restore nothing is queued, so a newer
+   SM Cloud version is newer than anything local and taking it loses nothing.
+
+**Revised after codex-358.** The decision is made per contact, then for the whole restore, before
+any file is replaced. It refuses if any required comparison fails or is unchecked, any contact
+conflicts at an equal version, or any backup contact is newer than SM Cloud's or absent from it: one
+such contact outweighs any number of SM Cloud advances. Only when every difference is a verified SM
+Cloud advance is the restore offered, showing the affected logbooks and changes, for the operator's
+confirmation; the comparison is made again before files are replaced, and a changed result needs
+confirming again.
+
+Point 4 above is withdrawn. Its reasoning was wrong: a local edit made with forwarding turned off
+leaves the queue empty, so an empty queue does not show that nothing changed locally. And changing
+`smd restore`'s skip rule would break its contract: provisioning requires every row to be stored,
+and an ordinary restore takes a legacy source and carries on past a failed row
+(`cmd/smd/provision.go:123-130`, `cmd/smd/restore.go`). Codex's recommendation, which Claude shares:
+a separate, explicit recovery option of `smd restore`, by identity only. It requires each local
+contact, or its absence, still to match the backup, nothing pending, and SM Cloud's changes to be
+the ones the operator confirmed; keeps local ids, session membership, history and uploaded rows;
+applies each logbook atomically, queueing nothing; and is tested for a failure after the first
+change, a retry, and a local edit after the confirmation.
+
+On (d), Codex recommends a startup guard: the recovery stays incomplete, across crashes, until every
+affected logbook is verified or the previous station is put back, with an explicit retry and undo;
+the cloud command is never run by itself, and the forwarding hold is not brought back. A warning
+alone would allow a new edit or an automatic repair first. Claude agrees.
+
+**Revised after codex-359.** Retry after a partial recovery, superseding codex-358's blanket
+condition that every local contact still match the backup: if the recovery stops after logbook A has
+committed but before its progress is recorded or logbook B starts, an explicit retry checks A
+against the exact confirmed result and does not rewrite it, and applies B only if B still matches
+the backup and SM Cloud's confirmed changes still hold. An unexpected local change blocks the
+recovery. The startup guard stays until every logbook verifies or the undo completes.
+
+The revision is kept exactly. SM Cloud accepts the same revision with a later `modified_at`
+(`internal/cloud/store/store.go:326-345`, for legacy writes at revision 0, ADR 0050), while an
+ordinary local update that keeps the revision is bumped by the trigger (log migration 0006). So the
+recovery writes SM Cloud's revision and `modified_at` as they are, and is tested with a cloud change
+at the station's own revision: the station keeps revision 7 and the cloud's time, and only the next
+local edit makes 8 (codex-359).
+
+On (e), Codex recommends that quarantined evidence and evidence with sync turned off are reported
+and kept, separately, and do not block, so sync need not be turned on to take a backup; evidence not
+yet sent and not quarantined, with sync on, blocks, open loss intervals included. With sync off the
+daemon does not count unsynced rows at all (`internal/evidence/service.go:689-693`), and a missing
+count is not a zero. Claude agrees, with one caution: an open loss interval is sealed only when
+capture resumes, a recovery runs or the daemon stops (`closeLossLocked`,
+`internal/evidence/service.go`), so blocking on one could hold a backup until one of those. On (f),
+Codex still recommends that a backup match the bound copies in SM Cloud; so does Claude.
+
+Questions arising, the operator's: (a) refuse on any difference other than a verified SM Cloud
+advance; (b) report and confirm verified advances, checked again before files are replaced; (c) a
+separate recovery option of `smd restore` rather than a change to its skip rule; (d) a startup guard
+until the recovery is complete. From the quiet-station checks: (e) how quarantined evidence and
+evidence with sync turned off count as queued; (f) whether "SM Cloud required" at a backup means the
+backup must match SM Cloud (Claude's reading).
+
+**Ruled 2026-12-17** (the operator: "Go with the recommendations"): all six as recommended by Codex
+and Claude.
+- **(a)** The restore refuses on any difference other than a verified SM Cloud advance.
+- **(b)** Verified advances are reported for the operator's confirmation, and checked again before
+  files are replaced; a changed result is confirmed again.
+- **(c)** SM Cloud's newer edits and deletions are brought back by a separate, explicit recovery
+  option of `smd restore`, under the conditions and tests above; its skip rule is not changed.
+- **(d)** A startup guard holds until the recovery is complete: every affected logbook verified, or
+  the previous station put back. Retry and undo are explicit; nothing runs the cloud command by
+  itself, and the forwarding hold is not brought back.
+- **(e)** Quarantined evidence and evidence with sync turned off are reported and kept, separately,
+  and do not block. Unsent, unquarantined evidence with sync on blocks, open loss intervals
+  included.
+- **(f)** A backup requires each bound logbook to match SM Cloud's copy.
 
 ## Questions for the operator (as asked; the rulings are above)
 
