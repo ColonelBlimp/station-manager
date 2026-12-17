@@ -3,8 +3,9 @@
 **Status:** Opened 2026-12-17 on the operator's direction ("yes, draft the backup and restore
 criteria"), third in the backlog's functional order. It promotes inbox triage item 4 (the
 backup / restore / rebuild path; W-0014's parked "DB backup/restore/integrity UI"). The outcome
-and criteria below are Claude's draft, **not ruled**; the decisions they need are listed for the
-operator. No code.
+and criteria below are Claude's draft, revised after codex-352 and codex-353 (criteria 2,
+3, 6, 8, 9 and a new 10; questions 1, 5 and 6; the inventory), **not ruled**; the decisions they need are listed for
+the operator. No code.
 **Outcome (draft):** the operator can take a backup of the whole station at any time, without
 stopping the daemon or interrupting operating, and can restore it, on this computer or on a new
 install, so that Station Manager starts with every logbook, contact, setting, credential,
@@ -18,8 +19,9 @@ says plainly what it cannot bring back.
 2. **A copy that looks complete and is not.** A live `cp` of a WAL database, or a copy that
    leaves out `config.json` or an archive outside `db/station-manager.db` (`install.md`, the
    full-station-backup paragraph).
-3. **A restore that works but sends again.** A queue restored as it stood at the backup offers
-   again every upload that went out after it.
+3. **A restore that works but sends again.** A queue restored as it stood at the backup can repeat
+   work it had queued that went out after the backup, and it lacks every upload first queued after
+   it (codex-353 corrected the first wording, "offers again every upload that went out after it").
 
 `W-0033` is an immutable identity. Its status may change, while priority and ranked position live
 only in [`docs/backlog.md`](../backlog.md).
@@ -44,9 +46,10 @@ The data directory is `~/.local/share/station-manager` (224 MB in all).
 
 | What | Holds | If lost | Elsewhere |
 |---|---|---|---|
-| `config.json` (7.6 KB, 0600) | settings, rigs, lookups, every forwarder credential including the SM Cloud token, the archive catalogue (`qso_archives`), `default_logbook_id` | the station's whole setup | nowhere |
+| `config.json` (7.6 KB, 0600) | settings, rigs, lookups, every forwarder credential including the SM Cloud token, the archive catalogue (`qso_archives`), the active archive and, while an activation is in flight, the pending one (`active_qso_archive_id`, `pending_qso_archive_id`), `default_logbook_id` | the station's whole setup | nowhere |
+| `modes.json`, `dxcc-entities.json` (optional; neither on the station) | the operator's overrides of the built-in mode and DXCC lists, loaded at each start (`internal/enums/modes`, `internal/enums/dxcc`; `cmd/smd/lifecycle_adapters.go:263-270`) | the overrides | nowhere |
 | QSO archives: `db/station-manager.db` (24 MB, the pre-archive file adopted in place: `legacy` in `config.md`'s terms, inferred; the catalogue was not read), `db/qso-archives/<id>.db` (`managed`; one on the station), and any `external` file at its own path | logbooks, contacts, `qso_history`, the upload queue (`qso_upload`), destination bindings, `operator_event`, operating sessions, contest serials, `archive_metadata` | real data loss (the invariants' "authoritative" category) | SM Cloud: the contacts, with tombstones, of logbooks sent there only |
-| `db/evidence.db` (73 MB; capped at 500 MiB, the default) | FT8 observations, coverage, loss intervals, antenna profiles, retention receipts | the station's own reception record | rows synced to SM Cloud when `evidence.sync` is on; no read endpoint |
+| `db/evidence.db` (73 MB; capped at 500 MiB, the default; an old external layout keeps it beside `datastore.path`, `internal/archive/paths.go`) | FT8 observations, coverage, loss intervals, antenna profiles, retention receipts | the station's own reception record | rows synced to SM Cloud when `evidence.sync` is on; no read endpoint |
 | `db/reference.db` (5.7 MB) | lookup cache: `country`, `callsign_country`, `contacted_station` | lookups made again | refilled by lookups (the invariants' "cache" category) |
 | `db/qso-archive-summaries.json` | what each archive holds, for Settings | a summary, rebuilt | derived (`internal/archive/summaries.go`) |
 | `desktop-identity/`, `desktop-credential/` | the TLS identity and the operating credential, both secret | nothing: a start creates new ones when the directories are absent, and the app reads the identity at each launch (`internal/desktopid`, `desktop/src/discovery.mjs`; read, not exercised) | — |
@@ -60,20 +63,32 @@ its browser storage, among it the theme, navigation, comment history, the FT8 of
 modifier and the rig context (`frontend/app/src`, `localStorage` keys).
 
 **Found while taking the inventory:** `config.json.pre-evidence` is mode 0644 in a data directory
-that is 0755, so any local account can read it. It dates from 2026-08-10; whether it holds
-credentials was not checked (it was not opened). `config.json` itself is 0600, and `db/` is 0700.
-What to do with it is the operator's; nothing was changed.
+that is 0755. It dates from 2026-08-10; whether it holds credentials was not checked (it was not
+opened). Other unprivileged accounts cannot reach it by that path: the home directory is 0700,
+and a path is readable only with search permission on every directory above it
+(path_resolution(7)); only the home directory's mode was checked (codex-353 narrowed this). The
+computer has one regular account. So the exposure is latent: it would matter only if the file were copied, for
+example into a backup, or the home directory opened (codex-352 corrected the first wording, "so
+any local account can read it"). `config.json` itself is 0600, and `db/` is 0700. What to do with
+it is the operator's; nothing was changed.
 
 ## Acceptance criteria (drafted; not ruled; the mechanism is not chosen)
 
 1. **Complete.** A backup holds everything the operator rules in (Q1). It holds every archive in
    the catalogue wherever it lives, and records when it was taken and by which build. A catalogued
    archive that cannot be read fails the backup, naming it; there is no silent partial backup.
-2. **Consistent while running.** Taken while the daemon runs, including during an FT8 run that is
-   logging contacts, each database in the backup is a consistent copy that passes SQLite's
-   integrity check. It is never a live file copy.
+2. **Consistent while running, as one station.** Taken while the daemon runs, including during an
+   FT8 run that is logging contacts, each database in the backup is a consistent copy that passes
+   SQLite's integrity check, never a live file copy. The backup is also consistent as a station:
+   it holds a settled selection, with no archive activation or default-logbook change pending.
+   A pending one would take effect at the restored station's first start: the daemon starts on a
+   pending archive to activate it (`ResolveEffective`, `internal/archive/paths.go:49`) and applies
+   a pending default change (`reconcileDefaultChange`, `cmd/smd/default_change.go:116`), so
+   recording one is not enough (codex-353).
 3. **Never in the way.** Taking a backup does not delay or fail the logging of a contact, change
    FT8 transmit timing, or stop forwarding. Load-bearing, like "enrichment never blocks logging".
+   Observable: with the backup's destination stalled, a contact logged meanwhile is committed
+   together with its queue rows. Any timing tolerance is the operator's.
 4. **Checked and whole.** A backup checks itself before it is reported done. A failed or
    interrupted backup leaves nothing that looks like a finished backup. The operator is told where
    the backup is and how large it is.
@@ -82,22 +97,41 @@ What to do with it is the operator's; nothing was changed.
 6. **Restores to a working station.** Restored on this computer or on a new install, with the
    same build or a newer one, the station starts with the same logbooks and contact counts,
    settings, credentials, destination bindings, archives (the same one active) and pending
-   uploads as at the backup. A newer build brings an older backup's files up to its own schema
-   and config version, as at any upgrade.
+   uploads as at the backup. Checked by identity, not by count alone, after the first start:
+   archive UUIDs, the active archive and the default logbook, logbook identities and the queue's
+   contents. A newer build brings an older backup's files up to its
+   own schema and config version, as at any upgrade. External archives and old layouts of the
+   station-global stores are covered, including an external archive whose path no longer exists
+   on the new install.
 7. **Refuses what it cannot restore, before changing anything.** A backup from a newer build, or
    one that fails its check, is refused with the reason, and the station is left as it was.
-8. **A restore can be undone.** Before a restore replaces the station's files, the current ones
-   are kept, so a restore of the wrong backup can be reversed.
-9. **Says what it cannot bring back.** The restore names what happened after the backup and is
-   not in it: contacts logged since (SM Cloud may hold them for bound logbooks), and uploads sent
-   since (Q5).
+8. **A restore can be undone, and is never left half done.** Before a restore replaces the
+   station's files, the current ones are kept, so a restore of the wrong backup can be reversed.
+   A restore interrupted between files leaves, before the daemon next starts, one complete
+   station: the old one or the restored one, never a mixture.
+9. **Says what it cannot bring back.** A backup cannot list what happened after it. The restore
+   reports the backup's cutoff (when it was taken), and separates what it could check from what
+   it could not: contacts logged since may be in SM Cloud for bound logbooks, and uploads sent
+   since are unknown (Q5).
+10. **Reports divergence from SM Cloud before uploads resume.** Where SM Cloud holds a newer
+   version of a restored contact, or a deletion of it, it is reported before any upload is
+   released (Q6). The comparison is against the backup's own versions (each restored contact's
+   UUID, revision, `modified_at` and deletion state as restored), not the current rows: a local
+   edit made after the restore raises the revision and stamps the time (the trigger in log
+   migration 0006), so the current row can outrank the cloud's newer edit and hide it, and a
+   local deletion is queued as a delete whatever the cloud's version (`diffManifests`). The
+   check is read-only, since the reconciler enqueues repairs. It is reported again across a
+   restart and while new contacts are logged. A bound logbook that cannot be checked is reported
+   as unchecked. How each divergence is resolved is the operator's (codex-353).
 
 ## Questions for the operator (not decided here)
 
 1. **What is in a backup?** Required: `config.json` and every QSO archive. To rule: `evidence.db`
    (73 MB now, up to 500 MiB), `reference.db` (a refillable cache), and whether exports, logs or
-   the desktop profile are wanted. Claude's recommendation: `config.json`, every archive,
-   `evidence.db` and `reference.db`; leave out the logs, exports, summaries, the desktop identity
+   the desktop profile are wanted; also the `modes.json` and `dxcc-entities.json` overrides when
+   present, and `pskreporter.id`. Claude's recommendation: `config.json`, every archive,
+   `evidence.db`, `reference.db`, any override present and `pskreporter.id` (11 bytes, and PSK
+   Reporter asks a sender to keep it constant); leave out the logs, exports, summaries, the desktop identity
    and credential (a start makes new ones), and the desktop profile (preferences that come back
    with use).
 2. **How is it run?** A command first, the app later (functional first, UI after), or the app
@@ -111,11 +145,25 @@ What to do with it is the operator's; nothing was changed.
    went out after it. The ways: (a) restore the queue as it was, accepting that some contacts may
    be sent twice; (b) restore it with forwarding held until the operator releases it; (c) another
    rule of yours. What QRZ, ClubLog and SM Cloud each do with a contact sent twice is not
-   verified, and needs checking before this is built. Claude's recommendation: (b).
+   verified, and needs checking before this is built. Claude's recommendation: (b). A hold must
+   be its own state, not a disabled binding: at startup a disabled binding's queued rows are
+   discarded (`cmd/smd/lifecycle_adapters.go:854-892`), which would lose the queue being kept.
+   It must survive restarts and the activation of another archive, and cover the SM Cloud
+   reconciler; whether it also holds evidence sync is a separate choice (codex-352).
 6. **Restore and SM Cloud.** After an older backup is restored, SM Cloud may hold later contacts
    of bound logbooks; `smd restore` can bring them back by identity (`install.md`). Should the
-   restore point to it, or run it? How the reconciler behaves against a cloud copy that is ahead
-   of the restored file is not verified and needs checking before this is built.
+   restore point to it, or run it? A later edit can be lost, read from the code and not
+   exercised (codex-352): if the backup restores revision 7 of a contact and SM Cloud holds
+   revision 8, `smd restore` skips the existing contact (`internal/qsoservice/restore.go:68-78`),
+   and the reconciler counts the newer cloud row but never takes it
+   (`internal/forwarding/smcloud/reconcile.go`, `diffManifests`). An edit made locally then is
+   revision 8 with a later `modified_at`, and the cloud applies it over its own revision 8
+   (`internal/cloud/store/store.go`, `upsertTx`). A newer deletion in the cloud is the same case.
+   Both need tests before this is built, and so does a local edit or deletion made offline after
+   the restore (criterion 10). Codex's recommendation, which Claude shares: report the divergence
+   before uploads are released, and leave the resolution to you. Also yours (codex-353): when a
+   bound logbook cannot be checked (SM Cloud unreachable), which destinations, if any, may resume
+   in that state, including under Q5 (a)?
 7. **Encryption?** Owner-only and plain, or encrypted with a passphrase you keep? Claude's
    recommendation: plain and owner-only first; encryption only for a concrete need, such as
    keeping copies off this computer.
@@ -130,6 +178,9 @@ What to do with it is the operator's; nothing was changed.
 - `docs/v1-analysis/invariants.md` (*Authoritative data vs cache of remote*).
 - `cmd/smd/main.go` (subcommands), `cmd/smd/archive_paths.go`, `internal/archive/`,
   `internal/database/sqlite/bootstrap.go`, `internal/evidence/schema.go`, `internal/desktopid/`,
-  `desktop/src/discovery.mjs`, `desktop/src/pin.mjs`, `internal/pskreporter/service.go`.
+  `desktop/src/discovery.mjs`, `desktop/src/pin.mjs`, `internal/pskreporter/service.go`,
+  `internal/qsoservice/restore.go`, `internal/forwarding/smcloud/reconcile.go`,
+  `internal/cloud/store/store.go`, `cmd/smd/lifecycle_adapters.go`, `internal/enums/modes`,
+  `internal/enums/dxcc`.
 - [`dogfood-inbox.md`](../dogfood-inbox.md) (2026-11-06 note; triage item 4),
   [`W-0014`](W-0014-deferred-product-workstreams.md), [`W-0021`](W-0021-qso-archives.md).
