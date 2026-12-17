@@ -4,11 +4,12 @@
 criteria"), third in the backlog's functional order. It promotes inbox triage item 4 (the backup /
 restore / rebuild path; W-0014's parked "DB backup/restore/integrity UI"). The outcome and criteria
 below are Claude's draft, revised after Codex's reviews codex-352 to codex-359 and after the
-operator's rulings; the criteria themselves are **not ruled**. On 2026-12-17 the operator ruled on
-all eight questions (Operator rulings, below), adopted a quiet-station precondition, the app closed
-and nothing keyed (criterion 3), and ruled the rest of that discussion, including what follows when
-SM Cloud and a backup differ. Rebuilding a station that has no backup, and an on-demand integrity
-check, were ruled out of this item (Q8). No code.
+operator's rulings; the operator **accepted criteria 1 to 10** on 2026-12-17; a restore requires the
+daemon stopped (ruled the same day). On 2026-12-17 the operator ruled on all eight questions
+(Operator rulings, below), adopted a quiet-station precondition, the app closed and nothing keyed
+(criterion 3), and ruled the rest of that discussion, including what follows when SM Cloud and a
+backup differ. Rebuilding a station that has no backup, and an on-demand integrity check, were ruled
+out of this item (Q8). No code.
 **Outcome (draft):** the operator can take a backup of the whole station whenever the station is
 quiet (the app closed and nothing keyed; ruled 2026-12-17), and can restore it, on this computer or
 on a new install, so that Station Manager starts with every logbook, contact, setting, credential,
@@ -76,7 +77,7 @@ backup, or the home directory opened (codex-352 corrected the first wording, "so
 can read it"). `config.json` itself is 0600, and `db/` is 0700. What to do with it is the
 operator's; nothing was changed.
 
-## Acceptance criteria (drafted; not ruled; the mechanism is not chosen)
+## Acceptance criteria (accepted 2026-12-17; the mechanism is not chosen)
 
 1. **Complete.** A backup holds everything the operator ruled in (Q1, ruled 2026-12-17). It holds
    every archive in the catalogue wherever it lives, and records when it was taken and by which
@@ -104,17 +105,24 @@ operator's; nothing was changed.
    row that nothing seals at the next start, which would block every backup and restore with sync
    on. So the check reads the daemon's live loss accumulator as well as the files, rechecks the
    stopped files before anything is replaced, and needs a safe way to close and send an abandoned
-   open row first, never offering an interval that is still changing. The daemon confirms the
-   station idle, since files cannot: no keying and no uncertain TX (`TxActive` leaves uncertain TX
-   out, `internal/bridge/service.go:930-942`), no FT8 arm (an arm outlives the app's exit for the
+   open row first, never offering an interval that is still changing. Sealing is best-effort: a
+   failed write on a change of reason keeps the interval in memory and folds the new loss into it,
+   and a failed write at shutdown only logs a warning before the database is closed
+   (`internal/evidence/service.go:515-519,1294-1324`). So, with sync on, a zero count in the stopped
+   files does not clear a live interval the daemon reported before the stop; the criterion's tests
+   include that failure (codex-362). The daemon confirms the station idle, since files cannot: no
+   keying and no uncertain TX (`TxActive` leaves uncertain TX out,
+   `internal/bridge/service.go:930-942`), no FT8 arm (an arm outlives the app's exit for the
    presence grace, `internal/ft8/presence.go`), and no work in flight. An archive whose queue cannot
    be read blocks, as unknown; a fresh install has nothing queued. If the app reopens or a row is
-   queued between the check and the copy, that copy is rejected (codex-358). Further preconditions
-   Claude proposed (discussion below) are not ruled. Otherwise it refuses before changing anything,
-   naming each blocker and what clears it. The daemon's remaining work is not blocked by a backup:
-   with the backup's destination stalled, that work goes on. Any timing tolerance is the operator's.
-   This replaces "Never in the way", which assumed a backup taken while operating and asked that it
-   not delay logging or FT8 transmit timing.
+   queued between the check and the copy, that copy is rejected (codex-358). There must also be room
+   for the staging copy and the undo copy on each filesystem involved, external archives included
+   (ruled 2026-12-17). A restore requires the daemon stopped: it refuses while `smd` runs and names
+   the command to stop it, and the operator stops it (ruled 2026-12-17). Otherwise it refuses before
+   changing anything, naming each blocker and what clears it. The daemon's remaining work is not
+   blocked by a backup: with the backup's destination stalled, that work goes on. Any timing
+   tolerance is the operator's. This replaces "Never in the way", which assumed a backup taken while
+   operating and asked that it not delay logging or FT8 transmit timing.
 4. **Checked and whole.** A backup checks itself before it is reported done. A failed or
    interrupted backup's own unfinished files are cleaned up, and it leaves nothing that looks like
    a finished backup. A completed backup is never removed by Station Manager (Q3, ruled
@@ -368,12 +376,12 @@ On (e), Codex recommends that quarantined evidence and evidence with sync turned
 and kept, separately, and do not block, so sync need not be turned on to take a backup; evidence not
 yet sent and not quarantined, with sync on, blocks, open loss intervals included. With sync off the
 daemon does not count unsynced rows at all (`internal/evidence/service.go:689-693`), and a missing
-count is not a zero. Claude agrees, with one caution: an open loss interval is sealed when capture
-resumes, after a writer recovers within the running process, when the loss reason changes, or at a
-clean stop (`closeLossLocked`, `persistLossLocked`, `internal/evidence/service.go`; codex-360
-corrected the first list, which left out the change of reason), so blocking on one could hold a
-backup until one of those. On (f), Codex still recommends that a backup match the bound copies in SM
-Cloud; so does Claude.
+count is not a zero. Claude agrees, with one caution: the daemon attempts to seal an open loss
+interval when capture resumes, after a writer recovers within the running process, when the loss
+reason changes, or at a clean stop (`closeLossLocked`, `persistLossLocked`,
+`internal/evidence/service.go`; codex-360 corrected the first list, which left out the change of
+reason; the attempt can fail, codex-362), so blocking on one could hold a backup until one of those.
+On (f), Codex still recommends that a backup match the bound copies in SM Cloud; so does Claude.
 
 Questions arising, the operator's: (a) refuse on any difference other than a verified SM Cloud
 advance; (b) report and confirm verified advances, checked again before files are replaced; (c) a
@@ -396,6 +404,24 @@ and Claude.
   and do not block. Unsent, unquarantined evidence with sync on blocks, open loss intervals
   included.
 - **(f)** A backup requires each bound logbook to match SM Cloud's copy.
+
+**Ruled 2026-12-17, the further preconditions and the criteria** (the operator: "1. Yes, 2. I think
+this is a good plan - what's your recommendation?, 3. yes"):
+- **Room at the destination: yes.** Room for the staging copy and the undo copy on each filesystem
+  involved, external archives included (criterion 3).
+- **The daemon stopped for a restore: yes,** as Claude recommended below (the operator: "yes, smd
+  stopped for restore"). The restore refuses while `smd` runs and names the command to stop it.
+- **Criteria 1 to 10: accepted as a set.**
+
+Claude's recommendation on the daemon: yes, stopped for the whole restore. The restore replaces the
+database files, which a running daemon holds open and keeps writing in the background (evidence
+capture, upload bookkeeping, the SM Cloud reconciler). `smd restore`, which the recovery uses,
+already needs the daemon stopped (`install.md`), and the startup guard (d) presumes it stays down
+until the recovery completes. With the daemon stopped, Station Manager cannot key, so "nothing
+keyed" reduces to "the daemon is not running", and the queue and evidence checks read settled files.
+A fresh install has no daemon to stop. The restore refuses while `smd` runs and names the command to
+stop it, rather than stopping it itself, so that the stop stays the operator's deliberate step.
+Codex supports requiring it (codex-360).
 
 ## Questions for the operator (as asked; the rulings are above)
 
