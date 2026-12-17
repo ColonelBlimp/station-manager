@@ -97,9 +97,16 @@ operator's; nothing was changed.
    unsent and not quarantined, open loss intervals included; quarantined evidence and evidence with
    sync turned off are reported and kept, separately, and do not block (ruled 2026-12-17, (e)). "SM
    Cloud required" at a backup means each bound logbook's contacts match SM Cloud's copy, so that a
-   backup is taken in step with it (ruled 2026-12-17, (f)). The daemon confirms the station idle,
-   since files cannot: no keying and no uncertain TX (`TxActive` leaves uncertain TX out,
-   `internal/bridge/service.go:930-942`), no FT8 arm (an arm outlives the app's exit for the
+   backup is taken in step with it (ruled 2026-12-17, (f)). Two evidence cases need handling before
+   this criterion can be accepted (codex-360, read from the code and not exercised): a loss interval
+   can be held only in memory, and is written at a clean stop after sync has stopped, so a clean
+   count taken before the stop can be stale; and a crash during capped capture can leave an unsealed
+   row that nothing seals at the next start, which would block every backup and restore with sync
+   on. So the check reads the daemon's live loss accumulator as well as the files, rechecks the
+   stopped files before anything is replaced, and needs a safe way to close and send an abandoned
+   open row first, never offering an interval that is still changing. The daemon confirms the
+   station idle, since files cannot: no keying and no uncertain TX (`TxActive` leaves uncertain TX
+   out, `internal/bridge/service.go:930-942`), no FT8 arm (an arm outlives the app's exit for the
    presence grace, `internal/ft8/presence.go`), and no work in flight. An archive whose queue cannot
    be read blocks, as unknown; a fresh install has nothing queued. If the app reopens or a row is
    queued between the check and the copy, that copy is rejected (codex-358). Further preconditions
@@ -241,7 +248,10 @@ Claude's response, a proposal and not ruled:
   idle and the backlog sent. Whether evidence counts is the operator's.
 - **Further preconditions Claude would add:** no archive activation or default-logbook change
   pending (criterion 2, now a refusal rather than a rule about what is recorded); room at the
-  destination; and, for a restore, the daemon stopped.
+  destination; and, for a restore, the daemon stopped. Codex supports both (codex-360): room for the
+  staging copy and the undo copy on each filesystem involved, external archives included; and,
+  during the replacement, the daemon stopped and every other writer kept out. A fresh install has no
+  running daemon to attest to an earlier station, and needs none. Both remain the operator's.
 - **The cost to name.** A precondition can refuse a backup when one is most wanted, before an
   upgrade. Each refusal names every blocker and what clears it. Claude proposes no override in the
   first version: the documented stopped-daemon copy (`install.md`) remains for an emergency.
@@ -358,10 +368,12 @@ On (e), Codex recommends that quarantined evidence and evidence with sync turned
 and kept, separately, and do not block, so sync need not be turned on to take a backup; evidence not
 yet sent and not quarantined, with sync on, blocks, open loss intervals included. With sync off the
 daemon does not count unsynced rows at all (`internal/evidence/service.go:689-693`), and a missing
-count is not a zero. Claude agrees, with one caution: an open loss interval is sealed only when
-capture resumes, a recovery runs or the daemon stops (`closeLossLocked`,
-`internal/evidence/service.go`), so blocking on one could hold a backup until one of those. On (f),
-Codex still recommends that a backup match the bound copies in SM Cloud; so does Claude.
+count is not a zero. Claude agrees, with one caution: an open loss interval is sealed when capture
+resumes, after a writer recovers within the running process, when the loss reason changes, or at a
+clean stop (`closeLossLocked`, `persistLossLocked`, `internal/evidence/service.go`; codex-360
+corrected the first list, which left out the change of reason), so blocking on one could hold a
+backup until one of those. On (f), Codex still recommends that a backup match the bound copies in SM
+Cloud; so does Claude.
 
 Questions arising, the operator's: (a) refuse on any difference other than a verified SM Cloud
 advance; (b) report and confirm verified advances, checked again before files are replaced; (c) a
