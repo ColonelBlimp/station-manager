@@ -9,7 +9,7 @@ P2 are made and committed, with the missing-PO rule ruled the same day** ("keep 
 the review fixes, then wait for Codex"), as `64a5bef5`. **Its commit review's P2 and codex-348's
 P2 are fixed and committed the same day ("commit both fixes, then wait for Codex") as `26aa3281`;
 its commit review's P2 is accepted as reasoned by the operator, the reason committed beside the
-code. Pushed 2026-12-14 to `8f1c93d5` (hosted CI green); installed at the station 2026-12-16 as
+code. Pushed 2026-12-14 to `8f1c93d5` after `task ci:local` passed on it (hosted CI green); installed at the station 2026-12-16 as
 alpha.5.393; used there 2026-12-17, all 81 transmissions watched. Accepted by the operator
 the same day ("accept W-0032, commit all the records and push"); its close is the operator's.** The criteria were built to as drafted and remain open to the
 operator's and Codex's review; AC7 is the ruling.

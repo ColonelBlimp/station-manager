@@ -394,7 +394,7 @@
       "audiences": ["operator", "contributor", "agent"],
       "topics": ["ft8", "rig", "drive-alarm", "safety"],
       "scopes": ["internal/bridge/**", "internal/cat/rigs/**"],
-      "summary": "W-0032 is the gap in the FT8 drive watch: a transmission keyed after a receive slot in which the rig pushed no meter reading is not watched, because only a pushed frame counts as evidence that the meter is alive, although the meter poll was answering throughout. It records the three occurrences in the station log, the diagnosis from the code, the ways to fix it and draft criteria."
+      "summary": "W-0032 fixed a gap in the FT8 drive watch: a transmission keyed after a receive slot in which the rig pushed no meter reading went unwatched, because only a pushed frame counted as evidence that the meter was alive; that the meter poll was answering in those slots is inferred, not established. A decoded meter-poll answer now counts at the arm gate (way A, ruled 2026-12-14). It records the three occurrences in the station log, the diagnosis, the fix and its reviews, and the station session the operator accepted it on (2026-12-17)."
     },
     {
       "id": "work.w-0033",
