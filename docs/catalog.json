@@ -397,6 +397,15 @@
       "summary": "W-0032 is the gap in the FT8 drive watch: a transmission keyed after a receive slot in which the rig pushed no meter reading is not watched, because only a pushed frame counts as evidence that the meter is alive, although the meter poll was answering throughout. It records the three occurrences in the station log, the diagnosis from the code, the ways to fix it and draft criteria."
     },
     {
+      "id": "work.w-0033",
+      "path": "docs/work/W-0033-station-backup-and-restore.md",
+      "class": "work-item",
+      "audiences": ["operator", "contributor", "agent"],
+      "topics": ["backup", "restore", "station-data"],
+      "scopes": ["cmd/smd/**", "internal/archive/**", "internal/database/sqlite/**"],
+      "summary": "W-0033 is a supported backup and restore of the whole station: what the station holds and what each part costs if lost, why the SM Cloud copy is not a station backup, draft acceptance criteria (complete, consistent while the daemon runs, never in the way of logging, private, restorable to a working station) and the decisions they need from the operator."
+    },
+    {
       "id": "work.dogfood-inbox",
       "path": "docs/dogfood-inbox.md",
       "class": "work-item",

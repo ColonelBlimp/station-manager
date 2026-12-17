@@ -10,7 +10,8 @@ the review fixes, then wait for Codex"), as `64a5bef5`. **Its commit review's P2
 P2 are fixed and committed the same day ("commit both fixes, then wait for Codex") as `26aa3281`;
 its commit review's P2 is accepted as reasoned by the operator, the reason committed beside the
 code. Pushed 2026-12-14 to `8f1c93d5` (hosted CI green); installed at the station 2026-12-16 as
-alpha.5.393; not yet used there.** The criteria were built to as drafted and remain open to the
+alpha.5.393; used there 2026-12-17, all 81 transmissions watched. Accepted by the operator
+the same day ("accept W-0032, commit all the records and push"); its close is the operator's.** The criteria were built to as drafted and remain open to the
 operator's and Codex's review; AC7 is the ruling.
 **Outcome:** during an FT8 session on the station's rig, every transmission is watched for drive
 when the meter is known to be answering, including one that follows a receive slot in which the
@@ -351,6 +352,25 @@ the station's daemon.
   "unreachable").
 - Next, at the station: an FT8 session, read afterwards from `smd.log` as *What the station can
   show* (under *Built*) says. Acceptance and close are the operator's.
+
+## At the station: the first FT8 session (2026-12-17; accepted)
+
+The operator ran a Call CQ session on 17 m FT8 (answer mode Strongest, seen on the operator's
+screenshot), and Claude watched `smd.log` during it, read only. The rig answered at 07:56:41 CAT
+("rig pushes meter frames (RM); meter observation is live"); TX was armed at 08:01:00 and
+disarmed by the operator at 08:42:25.
+- **81 transmissions carry a drive-watch outcome, and all 81 are `armed`.** 80 logged
+  "transmitted"; the 81st is the first CQ, keyed for 1.7 s and cut short when the operator
+  abandoned it at 08:02:02. No `no_meter`, `poll_output` or other outcome; no "drive detection
+  went dark" or "restored" line; no drive alarm.
+- The longest gap between meter readings while keyed was 1,459 ms (`gap_max_ms`).
+- No warning or error was logged from 07:56 to 08:43. 31 contacts were logged.
+- **What this does and does not show** (*What the station can show*, under *Built*): the watch
+  ran on every transmission, and nothing it reported contradicts the output. Whether any of the
+  81 followed a receive slot with no pushed reading, the case W-0032 fixes, is not in the log.
+  The path itself is proven offline (PG1, PG6).
+- **Accepted by the operator, 2026-12-17:** "accept W-0032, commit all the records and push".
+  Its close is the operator's.
 
 ## Questions for the operator (answered 2026-12-14)
 

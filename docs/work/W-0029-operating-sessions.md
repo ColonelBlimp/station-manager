@@ -9668,3 +9668,43 @@ The held station calling alone is one such slot, but not the only one: another s
 itself a repeat is skipped while the first is held (`holdOrSkipLocked`,
 `internal/ft8/caller_sequencer.go`; codex-345 corrected the narrower wording first recorded
 here). Only then does a hold stand long enough to press Ignore, for either verdict.
+
+### Part 9 at the station: the second operating session (2026-12-17; uncommitted when written)
+
+The operator ran a Call CQ session on 17 m FT8 with alpha.5.393 (answer mode Strongest, seen on
+the operator's screenshot), from TX armed at 08:01:00 CAT to disarmed at 08:42:25; 31 contacts
+were logged. Claude watched `smd.log` during it, read only.
+
+**Nine repeat holds, all RC6AX** (worked 2026-08-01 on 17 m FT8, logged and uploaded then), all in
+one run (`run_id` ending `12f7ce3`):
+- Holds 1 to 8 (08:05:00 to 08:25:00) each ended as it opened: in the same millisecond, the
+  slot's pick started a contact with another caller ("caller transmitting rung", `reporting`).
+- **Hold 9 stood.** At 08:26:00 the slot's pick started no contact; the run called CQ instead
+  (`calling-cq`). The hold ended at 08:26:30, when the next pick started a contact with another
+  caller. It is the first hold seen to stand at the station.
+- No Ignore, Answer anyway or `/qso/next` request was made.
+
+**The operator saw no hold in the app** ("No, nothing showed in the app"). Asked whether the
+block was out of sight below a scroll: "No, no scrollbar - I wondered if this might be the problem
+and expanded the window top and bottom". The screenshots the operator sent (08:32:58, 08:33:42)
+show the Operate panel with no hold standing then.
+
+**From the code** (read during the session; not exercised): every frame the sequencer publishes
+carries the hold while one stands (`statusLocked` sets `Held` from `heldStatusLocked`), and the
+hold is cleared only by a contact's start (`beginContactLocked`), the staleness bound (which logs
+"releasing the repeat hold"), an Ignore or the run's end; none of these is logged between 08:26:00
+and 08:26:30. The status is sent as `json.Marshal` of `QsoStatus` (`internal/ft8/handler.go`). The
+page keeps a frame whose `held` has a call, a reason, a positive `hold_id` and a non-empty
+`run_id` (`isHeld`, `frontend/app/src/lib/api/ft8-sse.ts`), maps it (`heldFromWire`,
+`ft8.svelte.ts`) and shows the amber "Repeat held" block between the rule and the slot pill
+(`Ft8Operate.svelte:407`), with no other condition. So the code says the block should have been
+on screen for about 30 s.
+
+**Not established:** whether the page received or showed the hold. Claude's alert ("STANDING")
+reached the operator a few seconds after 08:26:00, and the hold ended at 08:26:30; when the
+operator looked is not recorded. Claude's first three reports in the session called holds 1 to 3
+"waiting"; they had ended as they opened (corrected during the session, as on 2026-12-12).
+
+**Still not seen at the station:** the hold's block on the page; an Ignore, either verdict; a
+station let back being answered without a hold. The next check needs a screenshot while a hold
+stands.
