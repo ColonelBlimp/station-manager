@@ -3,8 +3,8 @@
 **Status:** Opened 2026-12-17 on the operator's direction ("yes, draft the backup and restore
 criteria"), third in the backlog's functional order. It promotes inbox triage item 4 (the
 backup / restore / rebuild path; W-0014's parked "DB backup/restore/integrity UI"). The outcome
-and criteria below are Claude's draft, revised after codex-352 and codex-353 (criteria 2,
-3, 6, 8, 9 and a new 10; questions 1, 5 and 6; the inventory), **not ruled**; the decisions they need are listed for
+and criteria below are Claude's draft, revised after codex-352, codex-353 and codex-354
+(criteria 2, 3, 6, 8, 9 and a new 10; questions 1, 5 and 6; the inventory), **not ruled**; the decisions they need are listed for
 the operator. No code.
 **Outcome (draft):** the operator can take a backup of the whole station at any time, without
 stopping the daemon or interrupting operating, and can restore it, on this computer or on a new
@@ -99,7 +99,10 @@ it is the operator's; nothing was changed.
    settings, credentials, destination bindings, archives (the same one active) and pending
    uploads as at the backup. Checked by identity, not by count alone, after the first start:
    archive UUIDs, the active archive and the default logbook, logbook identities and the queue's
-   contents. A newer build brings an older backup's files up to its
+   contents. The queue is checked as captured, before startup's recovery, and each change that
+   recovery makes is accounted for: an `in_progress` upload reset to pending, a credential-
+   rejected one re-armed, rows for a disabled or absent binding discarded
+   (`cmd/smd/lifecycle_adapters.go:845-921`; codex-354). A newer build brings an older backup's files up to its
    own schema and config version, as at any upgrade. External archives and old layouts of the
    station-global stores are covered, including an external archive whose path no longer exists
    on the new install.
@@ -119,7 +122,8 @@ it is the operator's; nothing was changed.
    UUID, revision, `modified_at` and deletion state as restored), not the current rows: a local
    edit made after the restore raises the revision and stamps the time (the trigger in log
    migration 0006), so the current row can outrank the cloud's newer edit and hide it, and a
-   local deletion is queued as a delete whatever the cloud's version (`diffManifests`). The
+   local deletion is queued as a delete whatever the cloud's version when the cloud row exists
+   and is live (`diffManifests`). The
    check is read-only, since the reconciler enqueues repairs. It is reported again across a
    restart and while new contacts are logged. A bound logbook that cannot be checked is reported
    as unchecked. How each divergence is resolved is the operator's (codex-353).
@@ -149,7 +153,11 @@ it is the operator's; nothing was changed.
    be its own state, not a disabled binding: at startup a disabled binding's queued rows are
    discarded (`cmd/smd/lifecycle_adapters.go:854-892`), which would lose the queue being kept.
    It must survive restarts and the activation of another archive, and cover the SM Cloud
-   reconciler; whether it also holds evidence sync is a separate choice (codex-352).
+   reconciler; whether it also holds evidence sync is a separate choice (codex-352). A hold that
+   only stops the workers can still lose work, because startup's recovery runs before any worker
+   starts: it resets `in_progress` rows, re-arms credential-rejected ones and discards rows for a
+   disabled or absent binding. Tested through two starts: every captured job is accounted for,
+   and nothing is sent before release (codex-354).
 6. **Restore and SM Cloud.** After an older backup is restored, SM Cloud may hold later contacts
    of bound logbooks; `smd restore` can bring them back by identity (`install.md`). Should the
    restore point to it, or run it? A later edit can be lost, read from the code and not
@@ -158,7 +166,10 @@ it is the operator's; nothing was changed.
    and the reconciler counts the newer cloud row but never takes it
    (`internal/forwarding/smcloud/reconcile.go`, `diffManifests`). An edit made locally then is
    revision 8 with a later `modified_at`, and the cloud applies it over its own revision 8
-   (`internal/cloud/store/store.go`, `upsertTx`). A newer deletion in the cloud is the same case.
+   (`internal/cloud/store/store.go`, `upsertTx`); only a strictly later `modified_at` does, while
+   an exact tie with different content is refused as a version conflict that rolls the batch
+   back. A newer deletion in the cloud is the same case. The tests keep these cases apart
+   (codex-354).
    Both need tests before this is built, and so does a local edit or deletion made offline after
    the restore (criterion 10). Codex's recommendation, which Claude shares: report the divergence
    before uploads are released, and leave the resolution to you. Also yours (codex-353): when a
