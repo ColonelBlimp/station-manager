@@ -109,22 +109,26 @@ operator's; nothing was changed.
    on a change of reason keeps the interval in memory and folds the new loss into it, and a failed
    write at shutdown only logs a warning before the database is closed
    (`internal/evidence/service.go:515-519,1294-1324`). So, with sync on, a zero count in the stopped
-   files does not clear a live interval the daemon reported before the stop; the criterion's tests
-   include that failure (codex-362). The daemon confirms the station idle, since files cannot: no
-   keying and no uncertain TX (`TxActive` leaves uncertain TX out,
-   `internal/bridge/service.go:930-942`), no FT8 arm (an arm outlives the app's exit for the
-   presence grace, `internal/ft8/presence.go`), and no work in flight. An archive whose queue cannot
-   be read blocks, as unknown; a fresh install has nothing queued. If the app reopens or a row is
-   queued between the check and the copy, that copy is rejected (codex-358). There must also be room
-   for the staging copy and the undo copy on each filesystem involved, external archives included
-   (ruled 2026-12-17). A restore requires the daemon stopped: it refuses while `smd` runs and names
-   the command to stop it, and the operator stops it (ruled 2026-12-17). Once `smd` has stopped, the
-   restore relies on the files alone, checked with other writers kept out; it never starts the
-   daemon for a reading and needs no record of how the last run ended (ruled 2026-12-17). Otherwise
-   it refuses before changing anything, naming each blocker and what clears it. The daemon's
-   remaining work is not blocked by a backup: with the backup's destination stalled, that work goes
-   on. Any timing tolerance is the operator's. This replaces "Never in the way", which assumed a
-   backup taken while operating and asked that it not delay logging or FT8 transmit timing.
+   files does not show that an interval the daemon reported before the stop was written. Under the
+   stopped-files ruling, that failure is reported where it is observed and does not block a restore.
+   An unsealed row that an earlier refresh left in the files does block: a failed final write leaves
+   it in place (`service.go:1136-1139`), and sync counts it but never offers it
+   (`internal/evidence/sync.go:299-307`). The criterion's tests cover both cases with sync on
+   (codex-362, codex-364). The daemon confirms the station idle, since files cannot: no keying and
+   no uncertain TX (`TxActive` leaves uncertain TX out, `internal/bridge/service.go:930-942`), no
+   FT8 arm (an arm outlives the app's exit for the presence grace, `internal/ft8/presence.go`), and
+   no work in flight. An archive whose queue cannot be read blocks, as unknown; a fresh install has
+   nothing queued. If the app reopens or a row is queued between the check and the copy, that copy
+   is rejected (codex-358). There must also be room for the staging copy and the undo copy on each
+   filesystem involved, external archives included (ruled 2026-12-17). A restore requires the daemon
+   stopped: it refuses while `smd` runs and names the command to stop it, and the operator stops it
+   (ruled 2026-12-17). Once `smd` has stopped, the restore relies on the files alone, checked with
+   other writers kept out; it never starts the daemon for a reading and needs no record of how the
+   last run ended (ruled 2026-12-17). Otherwise it refuses before changing anything, naming each
+   blocker and what clears it. The daemon's remaining work is not blocked by a backup: with the
+   backup's destination stalled, that work goes on. Any timing tolerance is the operator's. This
+   replaces "Never in the way", which assumed a backup taken while operating and asked that it not
+   delay logging or FT8 transmit timing.
 4. **Checked and whole.** A backup checks itself before it is reported done. A failed or
    interrupted backup's own unfinished files are cleaned up, and it leaves nothing that looks like
    a finished backup. A completed backup is never removed by Station Manager (Q3, ruled
@@ -443,10 +447,13 @@ restore relies on after the stop.
   `uploaded` or an unsealed loss interval, and blocks as criterion 3 already says. A loss interval
   whose last write failed was lost at the stop either way, and is a reason to report, not to refuse.
   A restore does not touch the rig, so a TX confirmation left unresolved at the stop is a matter for
-  the rig's own safety handling rather than a reason to keep old files (whether such a stop is shown
-  to the operator is not checked). After a crash the operator starts `smd`, lets it finish its work,
-  stops it, and restores; that is the explicit recovery, and it needs no shutdown record. Claude
-  recommends this reading, as one simple check rather than a second record that must be kept true.
+  the rig's own safety handling rather than a reason to keep old files (checked after codex-364:
+  pipeline teardown attempts TX off; on a healthy stop an accepted write is logged and not alarmed,
+  by the ADR 0051 trade, so the operator is not certain to see it; a failed write or a faulted stop
+  raises the alarm, `internal/bridge/pipeline.go:352-361,508-566`). After a crash the operator
+  starts `smd`, lets it finish its work, stops it, and restores; that is the explicit recovery, and
+  it needs no shutdown record. Claude recommends this reading, as one simple check rather than a
+  second record that must be kept true.
 
 The question for the operator was whether a restore relies on the stopped files alone (Claude), or
 also needs the last run's own record of how it ended (Codex). Ruled 2026-12-17, Claude's reading
