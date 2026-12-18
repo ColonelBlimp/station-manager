@@ -87,6 +87,10 @@ operator's; nothing was changed.
 
 ## Acceptance criteria (accepted 2026-12-17; the mechanism is not chosen)
 
+[ADR 0105](../decisions/0105-back-up-the-running-station-from-a-one-shot-command.md) proposes
+the mechanism (Claude's draft, 2026-12-18; its four questions ruled the same day; not yet
+accepted).
+
 1. **Complete.** A backup holds everything the operator ruled in (Q1, ruled 2026-12-17). It holds
    every archive in the catalogue wherever it lives, and records when it was taken and by which
    build. A catalogued archive that cannot be read fails the backup, naming it; there is no silent

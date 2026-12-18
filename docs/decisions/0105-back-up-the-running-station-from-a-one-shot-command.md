@@ -1,0 +1,266 @@
+---
+number: 0105
+title: Back up the running station from a one-shot command, restore it offline under a lock
+status: Proposed
+date: 2026-12-18
+---
+
+# 0105 — Back up the running station from a one-shot command, restore it offline under a lock
+
+**Proposed 2026-12-18: Claude's draft for W-0033. Its four questions were ruled the same day, as
+recommended; the decision as a whole is not yet accepted. It chooses how to meet W-0033's criteria
+1 to 10, accepted 2026-12-17, and does not change them.**
+
+## Context
+
+W-0033's criteria fix what a backup and a restore must do; the mechanism is open. These fixed points
+shape it:
+
+- **A backup is taken while `smd` runs** (criterion 2), and only when the station is quiet
+  (criterion 3): the app closed, nothing keyed or armed, no work in flight, nothing queued in any
+  archive, no unsent evidence with sync on, and each bound logbook matching SM Cloud. Some of this
+  only the running daemon knows: TX state (`internal/bridge/service.go:930-942`), an FT8 arm within
+  the presence grace (`internal/ft8/presence.go`) and a loss interval held in memory
+  (`internal/evidence/service.go`).
+- **A restore runs with `smd` stopped and relies on the files alone** (ruled 2026-12-17). Nothing
+  enforces "stopped" today: `smd restore`, `smd import` and `smd provision` say the daemon must not
+  run (`cmd/smd/restore.go:53`, `docs/install.md:324`), and none checks. An argument `smd` does not
+  know starts a daemon (`cmd/smd/main.go:125-147`).
+- **A restore is never left half done, and can be undone** (criterion 8), across the data
+  directory and any external archive at its own path (criterion 6).
+- **SM Cloud is compared at both ends, by whole record** (criteria 3 and 10, rulings (a), (b) and
+  (f)). Its confirmed advances are recovered by a separate option of `smd restore` behind a startup
+  guard (rulings (c), (d)).
+- **What a backup holds, where, and how it is kept** are ruled (Q1, Q3, Q4, Q7): the default place
+  is `~/sm-backup`, a completed backup is never removed by Station Manager, and a backup is plain
+  and owner-only.
+- **A program of the operator's own user can call the daemon's API** with the operating credential
+  (`docs/v2-design/api-endpoints.md`, Conventions; `scripts/smd_client.py` does).
+
+## Decision (proposed)
+
+1. **Two one-shot `smd` commands**, beside `import`, `restore` and `provision`: `smd backup` takes a
+   backup and `smd restore-backup` restores one (ruled 2026-12-18, question 1). `smd restore` stays
+   the SM Cloud restore.
+2. **The backup command copies; the daemon only answers.** The daemon gains one read-only route
+   reporting what only it knows:
+   - an identifier for this run of the daemon, new at each start;
+   - a station generation: a counter that moves on every change that could make the station not
+     quiet. That is an app admitted, an upload row queued in any archive, keying or an FT8 arm,
+     work beginning, an archive or default-logbook change, a loss interval opened, or an evidence
+     row written. It moves before the change is admitted, under the same lock, so a reading taken
+     after the change, or after the change reaches a file, sees it moved;
+   - the current state: whether an app lifetime is admitted; keying, uncertain TX and an FT8 arm;
+     work in flight (an upload being sent, a reconcile pass, an archive being created or
+     activated, a default-logbook change); and whether a loss interval is open in memory.
+
+   The command reads it before and after the copy. It rejects the copy if any condition fails, or
+   if the run identifier or the generation differs between the readings. Two idle readings are not
+   enough on their own: the SM Cloud reconciler queues repairs in the background
+   (`internal/forwarding/smcloud/reconcile.go:29-31`), so a row can be queued and delivered between
+   them, after its archive was copied (codex-367). A daemon restarted between the readings is
+   caught by the identifier. A backup that stalls holds nothing the daemon waits on, and the
+   daemon's work goes on (criterion 3).
+3. **Each database is copied with `VACUUM INTO`** from the command's own connection, then checked
+   with `PRAGMA integrity_check` (criterion 2). The queue and evidence conditions are checked in the
+   copies themselves, so what is checked is exactly what is kept. `config.json` is read whole (the
+   daemon replaces it by rename, `internal/config/config.go:921`), and its selection checked as
+   settled.
+4. **One comparator for SM Cloud, used by both commands.** It walks the union of identities: every
+   contact in the backup and every contact in each binding's scoped export, tombstones included,
+   so a contact on one side only is found. Provisioning's `checkRoundTrip` walks the export alone
+   (`internal/archive/provision.go:467`), so its whole-record equality is reused and its walk is not
+   (codex-367). At a backup any difference refuses (ruling (f)). At a restore differences are
+   classified and handled as ruled ((a), (b)), and the comparison is made again after the operator
+   confirms and before any file is replaced; a changed result is confirmed again.
+5. **A backup is one file**: a compressed tar written with the standard library (`archive/tar`,
+   `compress/gzip`; no new dependency). Its first entry is a manifest:
+   - the build and the time;
+   - the config and schema versions;
+   - the archive catalogue, with original paths;
+   - each file's size and SHA-256;
+   - the SM Cloud comparison's summary.
+
+   It is built under a temporary name in the destination directory, read back and checked, and only
+   then given its final name, in a way that cannot replace an existing file: a plain rename onto a
+   name in use would (criterion 4). A failed attempt removes its own temporary files.
+   It is owner-only (0600, in a 0700 directory) and plain (criterion 5).
+6. **`smd` holds an exclusive lock on a file in the data directory for its whole run** (`flock`, as
+   `internal/desktopid` already does for its creation lock). The restore takes the same lock without
+   waiting. If it cannot, it refuses and names `smctl stop`. It holds the lock for the whole
+   restore, so no other writer can start, and the kernel releases the lock if a process dies. The
+   other offline commands take it too. Every command that takes the lock, `smd` included, then reads
+   the restore journal of decision 7, and refuses while one exists except for what that journal's
+   phase allows. A crash releases the lock but not the journal (codex-367).
+7. **A restore is staged, journalled and switched.**
+   - It extracts and checks the backup into a staging directory on each filesystem involved: the
+     data directory's and each external archive's.
+   - It compares the backup with SM Cloud (criterion 10).
+   - Before the first move, it writes the journal: a file in the data directory, flushed to disk,
+     naming every move it will make on every filesystem. It then moves the current files aside as
+     the undo copy and the staged files in, recording each move before and after it is made.
+   - The journal's phases, and what may run in each:
+     - **staged** (nothing moved): finishing the restore, or abandoning it, which removes the
+       staging;
+     - **switching** (some files moved): only `smd restore-backup`, finishing or undoing. A crash on
+       either side of a move is resolved by looking at both paths the journal names for it;
+     - **awaiting recovery** (the backup's files in place, SM Cloud's confirmed advances not yet
+       recovered): only the recovery option of `smd restore` (ruling (c)), or undo;
+     - **done**: the journal is removed once the station is verified, or once an undo is complete.
+   - While a journal exists, `smd` refuses to start, naming the command that clears it
+     (criterion 8). This is the startup guard of ruling (d).
+   - The undo copy is kept, like a backup, until the operator removes it.
+   - An external archive whose path does not exist on the new install is restored into the
+     managed directory, the catalogue entry is changed to match, and the restore reports it (ruled
+     2026-12-18, question 3).
+
+## Alternatives considered
+
+### Where the copy is made
+
+- **The daemon makes the whole backup**: one API call starts it and another reports on it. Its
+  strength is that one process owns the handles, the live checks and the copy, and could hold a
+  short fence over all three. Not recommended:
+  - a backup copies about 100 MB, checks it and reads each bound logbook from SM Cloud, and nothing
+    keeps that within the HTTP write timeout of 30 seconds (`internal/config/defaults.go:48`; not
+    measured), so it would become a background job with its own state, cancellation and API;
+  - a failure in backup code would happen inside the process that drives the rig.
+
+  The before-and-after reading of decision 2 gives the same guarantee without a fence.
+- **The command alone, reading files without asking the daemon.** Rejected: files cannot show
+  keying, an FT8 arm or a loss interval held in memory (criterion 3).
+- **Stopping `smd` for a backup too, and copying stopped files.** It is the simplest copy, but
+  criterion 2 requires a backup taken while the daemon runs.
+
+### How a database is copied
+
+- **SQLite's online backup API** gives the same result. `VACUUM INTO` is preferred because it is
+  already used here (`internal/database/sqlite/bootstrap.go:67`) and writes a compacted file. The
+  backup API is the fallback (Consequences).
+- **A file copy of a live WAL database** is rejected by criterion 2 and `docs/install.md`.
+
+### The backup's form
+
+- **A directory with a manifest** is easier to inspect, and one file can be taken from it. But it is
+  many files to copy off or remove, and a directory left half removed still looks like a backup. The
+  operator's own practice is one tarball per backup (`~/sm-backup`, read 2026-12-17), and the
+  operator's reason for the Q3 ruling speaks of removing all but the last "backup file". This is
+  question 2.
+
+### Detecting a running daemon
+
+- **The service manager's state** (`systemctl --user is-active`) misses a daemon started by hand.
+  Any argument `smd` does not know starts one (`cmd/smd/main.go:140-143`).
+- **Probing `GET /v1/healthz`** misses a daemon on another port or one still starting, and keeps no
+  other writer out.
+
+The lock covers both cases and keeps writers out for the whole restore.
+
+### How a restore is made whole
+
+- **Copying over the current files in place** is rejected: an interruption leaves a mixture
+  (criterion 8).
+- **Restoring into a new data directory and switching to it** has nothing to switch: the data
+  directory is fixed (`utils.WorkingDir()`), and external archives live at their own paths.
+
+## Consequences
+
+- **A second `smd` on the same data directory refuses to start**, because of the lock. This is new;
+  today two can run on the same data.
+- **`smd restore`, `smd import` and `smd provision` refuse while the daemon runs**, enforcing what
+  they now only document.
+- **One new read-only API route**, documented in `api-endpoints.md` when it is built.
+- **Room during a backup:** the destination needs room for the database copies and for the file
+  while it is built. During a restore, each filesystem involved needs room for the staging copy and
+  the undo copy, as ruled (criterion 3).
+- **A long read during the copy:** `VACUUM INTO` holds a read transaction on each database while it
+  copies, and the daemon's WAL can grow until it ends. This is inferred, not measured.
+- **`VACUUM INTO` from a read-only connection is not verified** to work beside the running daemon.
+  The first backup slice's tests settle it, with the backup API as the fallback.
+- **Evidence written with the app closed would block every backup**, since each row moves the
+  generation. One reading suggests it is not written then: on 2026-12-17 the last captured
+  slot was 08:43:15 CAT, just after FT8 was disarmed at 08:42:25, and none followed up to the
+  check at 12:53, when the app was closed (W-0033, the station check). When the app closed was
+  not recorded. That is one observation, not a guarantee; the first backup slice's tests settle
+  it.
+- **A crash loop under the service manager:** while a restore's journal exists, a restart of `smd`
+  fails at once, and `smctl start` reports a failed start (`scripts/smctl.sh:100`). The refusal
+  names the command that clears it.
+
+## Build order
+
+Each slice is tested first, and each is the operator's to direct.
+
+1. The data-directory lock, in `smd` and the offline commands.
+2. The read-only route for the daemon's live state.
+3. The backup command: copies, checks, the SM Cloud comparison, the manifest and file, the
+   self-check, and clean-up.
+4. The restore command: staging, the comparison, the undo copy, the journal and its phases,
+   finishing and undoing, and the startup guard. Until slice 5 is built, it refuses a restore that
+   would need a recovery (a verified SM Cloud advance), so that every journal it can write can be
+   cleared by finishing or undoing (codex-367).
+5. The recovery option of `smd restore` for SM Cloud's confirmed advances (ruling (c)).
+
+## What the tests must show
+
+Each criterion's observable requirement is a test of the slice that builds it (codex-367).
+
+1. **Complete:** every file of the ruled inventory is in the backup; an unreadable catalogued
+   archive or any other omission refuses the backup, naming it.
+2. **Consistent:** each copy passes `integrity_check`; a pending archive activation or
+   default-logbook change refuses.
+3. **Quiet:** each blocker refuses, named with what clears it. An upload queued and delivered
+   between the two readings rejects the copy, and so does a daemon restarted between them. A
+   stalled backup leaves the daemon working. The two evidence cases of criterion 3 are tested with
+   sync on.
+4. **Checked and whole:** the file is read back before it is published; an interrupted backup
+   leaves nothing that looks finished; an existing backup is never replaced or removed.
+5. **Private:** the staging and the file are owner-only from creation, and the command says that
+   the backup holds credentials.
+6. **Restores to a working station:** after the first start, the archive UUIDs, the active archive,
+   the default logbook and the logbook identities match, including an external archive moved into
+   the managed directory.
+7. **Refuses what it cannot restore:** a backup from a newer build, or one that fails its check, is
+   refused before anything is replaced.
+8. **Never half done:** a crash on either side of each move, on each filesystem, ends in one whole
+   station, finished or undone. While a journal exists, `smd` and every offline command refuse,
+   except for what its phase allows.
+9. **Says what it cannot bring back:** the report gives the cutoff, and separates the contacts it
+   checked against SM Cloud from the uploads it cannot know about.
+10. **Compares first:** a backup-only contact, a cloud-only contact, a newer version on either side
+    and a conflict at an equal version are each found; a cloud advance that changes after the
+    operator confirms is confirmed again.
+
+A feasibility test, offline: `VACUUM INTO` from the command's own connection beside a running
+writer (Consequences).
+
+## Questions for the operator (ruled 2026-12-18)
+
+The operator: "go with your recommendations, smd backup and smd restore-backup".
+
+1. **The commands' names.** `smd restore` is taken. Claude suggests `smd backup` and
+   `smd restore-backup`; another pair is `smd station-backup` and `smd station-restore`.
+2. **One file or a directory.** Claude recommends one compressed file.
+3. **An external archive whose path does not exist on the new install.** Criterion 6 requires it to
+   be covered. Either restore it into the managed directory and record the change in the catalogue,
+   reported (Claude's recommendation), or refuse until the operator names a path.
+4. **The lock's side effect**: a second daemon on the same data directory refuses to start. Claude
+   recommends it.
+
+Ruled: (1) `smd backup` and `smd restore-backup`; (2) one compressed file; (3) into the managed
+directory, with the catalogue changed and the change reported; (4) a second daemon refuses to start.
+
+## Triggers to revisit
+
+- If a backup must be taken from the app (Q2's "the app later"), the route of decision 2 may grow
+  into a job the daemon runs.
+- If `VACUUM INTO` proves unusable beside the running daemon, the backup API replaces it.
+- If scheduled backups arrive (Q3), a timer runs the same command.
+
+## References
+
+- [`W-0033`](../work/W-0033-station-backup-and-restore.md): the criteria, rulings and discussion.
+- ADR 0040 and ADR 0052 (SM Cloud as the log's backup), ADR 0071 (QSO archives), ADR 0088 (SM
+  Cloud identity on scoped paths), ADR 0102 and ADR 0103 (the operating credential and the app
+  listener).
+- `docs/install.md`: the manual backup, and *There is no rollback to an older build*.
