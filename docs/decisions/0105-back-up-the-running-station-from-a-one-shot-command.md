@@ -48,14 +48,23 @@ shape it:
    - a station generation: a counter that moves on every change that makes the station not quiet,
      and on no other. That is an app admitted, an upload row queued in any archive, keying or an
      FT8 arm, work beginning, an archive or default-logbook change, and, while evidence sync is
-     on, an evidence row written or a loss interval opened, and evidence sync being turned on.
-     Evidence with sync off does not move it, since ruling (e) does not let it block (codex-368).
+     on, an evidence row written or a loss interval opened. Turning evidence sync on moves it only
+     when unsent, unquarantined evidence or an open loss interval would then block; with neither,
+     the station stays quiet and the generation stays (codex-369). Evidence with sync off does
+     not move it, since ruling (e) does not let it block (codex-368).
      The generation moves before the change is admitted, under the same lock, so a reading taken
      after the change, or after the change reaches a file, sees it moved;
    - the current state: whether an app lifetime is admitted; keying, uncertain TX and an FT8 arm;
      work in flight (an upload being sent, a reconcile pass, an archive being created or
      activated, a default-logbook change); whether evidence sync is on; and whether a loss
      interval is open in memory, which blocks only while sync is on.
+
+   "Sync on" here and in decision 3 means the saved setting, `evidence.sync`, not a running sync
+   worker. The daemon goes on without evidence when its store fails to open or start
+   (`cmd/smd/lifecycle_adapters.go:570-585`), so a stopped worker does not show that the Operator
+   turned sync off (codex-369). The daemon sees a saved change at once
+   (`internal/config/config.go:2416`); the change takes effect at the next start, which the run
+   identifier catches.
 
    The command reads it before and after the copy. It rejects the copy if any condition fails, or
    if the run identifier or the generation differs between the readings. Two idle readings are not
@@ -67,7 +76,8 @@ shape it:
 3. **Each database is copied with `VACUUM INTO`** from the command's own connection, then checked
    with `PRAGMA integrity_check` (criterion 2). The queue and evidence conditions are checked in the
    copies themselves, so what is checked is exactly what is kept. Quarantined evidence and evidence
-   with sync off are kept in the copy and counted separately in the backup's report (ruling (e)).
+   with sync off, by the setting in the copied `config.json`, are kept in the copy and counted
+   separately in the backup's report (ruling (e)).
    `config.json` is read whole (the daemon replaces it by rename, `internal/config/config.go:921`),
    and its selection checked as settled.
 4. **One comparator for SM Cloud, used by both commands.** It walks the union of identities: every
@@ -221,7 +231,10 @@ Each criterion's observable requirement is a test of the slice that builds it (c
    sync on. With the app closed and every other gate clear: an unsent, unquarantined evidence row
    written with sync on between the readings rejects the copy, even if it was sent before the
    second reading; with sync off, such a write, or an open loss interval, lets the backup go
-   ahead; and quarantined evidence is reported separately (codex-368).
+   ahead; and quarantined evidence is reported separately (codex-368). Turning sync on between the
+   readings with no unsent, unquarantined evidence and no open interval lets the backup go ahead;
+   turning it on with such evidence rejects the copy, even if that evidence is sent before the
+   second reading. Sync saved on with its worker not running counts as sync on (codex-369).
 4. **Checked and whole:** the file is read back before it is published; an interrupted backup
    leaves nothing that looks finished; an existing backup is never replaced or removed.
 5. **Private:** the staging and the file are owner-only from creation, and the command says that
