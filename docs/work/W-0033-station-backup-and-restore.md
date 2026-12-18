@@ -44,6 +44,14 @@ only in [`docs/backlog.md`](../backlog.md).
   elsewhere were not looked for.
 - The only backup the code takes itself is the one-time `VACUUM INTO` copy before the old
   single-file database is split (`internal/database/sqlite/bootstrap.go`).
+- SM Cloud was built as a backup, of the log: ADR 0040 ("full-fidelity backup + restore") and ADR
+  0052 ("first and foremost, SMC is a no-data-loss backup"). It cannot reconstruct the station's
+  `config.json` (provisioning recreates only archive and logbook entries from its identity
+  metadata), and holds no logbook never bound to it, none of the local forwarder queue and delivery
+  state (contacts it brings back are never queued for upload, ADR 0052), and no way back from an
+  upgrade; that way back is the backup `install.md` asks for before an upgrade (codex-365). Asked on
+  2026-12-18 whether SM Cloud already does this, the operator kept this item as accepted ("keep
+  W-0033 as accepted").
 
 ## What the station holds (read 2026-12-17; names, sizes and modes only)
 
