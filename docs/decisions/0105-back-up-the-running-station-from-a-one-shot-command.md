@@ -1,15 +1,16 @@
 ---
 number: 0105
 title: Back up the running station from a one-shot command, restore it offline under a lock
-status: Proposed
+status: Accepted
 date: 2026-12-18
 ---
 
 # 0105 — Back up the running station from a one-shot command, restore it offline under a lock
 
-**Proposed 2026-12-18: Claude's draft for W-0033. Its four questions were ruled the same day, as
-recommended; the decision as a whole is not yet accepted. It chooses how to meet W-0033's criteria
-1 to 10, accepted 2026-12-17, and does not change them.**
+**Accepted 2026-12-18 by the operator ("I accept"), from Claude's draft for W-0033. Its four
+questions were ruled the same day, as recommended. It chooses how to meet W-0033's criteria 1 to
+10, accepted 2026-12-17, and does not change them. The build begins in a later session, with
+slice 1.**
 
 ## Context
 
@@ -37,7 +38,7 @@ shape it:
 - **A program of the operator's own user can call the daemon's API** with the operating credential
   (`docs/v2-design/api-endpoints.md`, Conventions; `scripts/smd_client.py` does).
 
-## Decision (proposed)
+## Decision
 
 1. **Two one-shot `smd` commands**, beside `import`, `restore` and `provision`: `smd backup` takes a
    backup and `smd restore-backup` restores one (ruled 2026-12-18, question 1). `smd restore` stays

@@ -85,11 +85,11 @@ backup, or the home directory opened (codex-352 corrected the first wording, "so
 can read it"). `config.json` itself is 0600, and `db/` is 0700. What to do with it is the
 operator's; nothing was changed.
 
-## Acceptance criteria (accepted 2026-12-17; the mechanism is not chosen)
+## Acceptance criteria (accepted 2026-12-17; the mechanism is ADR 0105)
 
-[ADR 0105](../decisions/0105-back-up-the-running-station-from-a-one-shot-command.md) proposes
-the mechanism (Claude's draft, 2026-12-18; its four questions ruled the same day; not yet
-accepted).
+[ADR 0105](../decisions/0105-back-up-the-running-station-from-a-one-shot-command.md) is the
+mechanism (Claude's draft, 2026-12-18; its four questions ruled the same day; accepted by the
+operator the same day).
 
 1. **Complete.** A backup holds everything the operator ruled in (Q1, ruled 2026-12-17). It holds
    every archive in the catalogue wherever it lives, and records when it was taken and by which
