@@ -45,14 +45,17 @@ shape it:
 2. **The backup command copies; the daemon only answers.** The daemon gains one read-only route
    reporting what only it knows:
    - an identifier for this run of the daemon, new at each start;
-   - a station generation: a counter that moves on every change that could make the station not
-     quiet. That is an app admitted, an upload row queued in any archive, keying or an FT8 arm,
-     work beginning, an archive or default-logbook change, a loss interval opened, or an evidence
-     row written. It moves before the change is admitted, under the same lock, so a reading taken
+   - a station generation: a counter that moves on every change that makes the station not quiet,
+     and on no other. That is an app admitted, an upload row queued in any archive, keying or an
+     FT8 arm, work beginning, an archive or default-logbook change, and, while evidence sync is
+     on, an evidence row written or a loss interval opened, and evidence sync being turned on.
+     Evidence with sync off does not move it, since ruling (e) does not let it block (codex-368).
+     The generation moves before the change is admitted, under the same lock, so a reading taken
      after the change, or after the change reaches a file, sees it moved;
    - the current state: whether an app lifetime is admitted; keying, uncertain TX and an FT8 arm;
      work in flight (an upload being sent, a reconcile pass, an archive being created or
-     activated, a default-logbook change); and whether a loss interval is open in memory.
+     activated, a default-logbook change); whether evidence sync is on; and whether a loss
+     interval is open in memory, which blocks only while sync is on.
 
    The command reads it before and after the copy. It rejects the copy if any condition fails, or
    if the run identifier or the generation differs between the readings. Two idle readings are not
@@ -63,9 +66,10 @@ shape it:
    daemon's work goes on (criterion 3).
 3. **Each database is copied with `VACUUM INTO`** from the command's own connection, then checked
    with `PRAGMA integrity_check` (criterion 2). The queue and evidence conditions are checked in the
-   copies themselves, so what is checked is exactly what is kept. `config.json` is read whole (the
-   daemon replaces it by rename, `internal/config/config.go:921`), and its selection checked as
-   settled.
+   copies themselves, so what is checked is exactly what is kept. Quarantined evidence and evidence
+   with sync off are kept in the copy and counted separately in the backup's report (ruling (e)).
+   `config.json` is read whole (the daemon replaces it by rename, `internal/config/config.go:921`),
+   and its selection checked as settled.
 4. **One comparator for SM Cloud, used by both commands.** It walks the union of identities: every
    contact in the backup and every contact in each binding's scoped export, tombstones included,
    so a contact on one side only is found. Provisioning's `checkRoundTrip` walks the export alone
@@ -177,12 +181,14 @@ The lock covers both cases and keeps writers out for the whole restore.
   copies, and the daemon's WAL can grow until it ends. This is inferred, not measured.
 - **`VACUUM INTO` from a read-only connection is not verified** to work beside the running daemon.
   The first backup slice's tests settle it, with the backup API as the fallback.
-- **Evidence written with the app closed would block every backup**, since each row moves the
-  generation. One reading suggests it is not written then: on 2026-12-17 the last captured
-  slot was 08:43:15 CAT, just after FT8 was disarmed at 08:42:25, and none followed up to the
-  check at 12:53, when the app was closed (W-0033, the station check). When the app closed was
-  not recorded. That is one observation, not a guarantee; the first backup slice's tests settle
-  it.
+- **Evidence written with the app closed and sync on rejects any backup it overlaps**, since each
+  such row moves the generation; with sync off it does not. Only if capture went on, slot after
+  slot, with the app closed and sync on would every backup that outlasts a slot be rejected
+  (codex-368 corrected the first wording, "would block every backup"). One reading suggests
+  capture stops: on 2026-12-17 the last captured slot was 08:43:15 CAT, just after FT8 was
+  disarmed at 08:42:25, and none followed up to the check at 12:53, when the app was closed
+  (W-0033, the station check). When the app closed was not recorded. That is one observation, not
+  a guarantee; the first backup slice's tests settle it.
 - **A crash loop under the service manager:** while a restore's journal exists, a restart of `smd`
   fails at once, and `smctl start` reports a failed start (`scripts/smctl.sh:100`). The refusal
   names the command that clears it.
@@ -212,7 +218,10 @@ Each criterion's observable requirement is a test of the slice that builds it (c
 3. **Quiet:** each blocker refuses, named with what clears it. An upload queued and delivered
    between the two readings rejects the copy, and so does a daemon restarted between them. A
    stalled backup leaves the daemon working. The two evidence cases of criterion 3 are tested with
-   sync on.
+   sync on. With the app closed and every other gate clear: an unsent, unquarantined evidence row
+   written with sync on between the readings rejects the copy, even if it was sent before the
+   second reading; with sync off, such a write, or an open loss interval, lets the backup go
+   ahead; and quarantined evidence is reported separately (codex-368).
 4. **Checked and whole:** the file is read back before it is published; an interrupted backup
    leaves nothing that looks finished; an existing backup is never replaced or removed.
 5. **Private:** the staging and the file are owner-only from creation, and the command says that
