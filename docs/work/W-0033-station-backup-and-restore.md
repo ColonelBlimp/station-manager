@@ -488,8 +488,10 @@ that no process removes a lock file, and questions 11 and 12. The operator ruled
 day ("go with your recommendations"): 11 as both recommended, 12 as Claude recommended. ADR 0105
 records them as a third amendment. Revised again after codex-375 (claude-797): an attribution
 corrected, a lock call that fails without contention, a restrictive umask, and the first-use test.
-The operator ruled the umask reading the same day. The criteria as a whole are not yet accepted.
-No code has been written.
+The operator ruled the umask reading the same day. Revised again after codex-376 (claude-799): the
+umask retry, the exact files a failed lock attempt leaves, open-time refusals, and criterion 2's
+exception for a new config folder. The criteria as a whole are not yet accepted. No code has been
+written.
 
 **Outcome:** while one process holds the station, no other process that takes the lock can work on
 its data. A second `smd`, and every offline command that takes the lock (criterion 3), refuses at
@@ -548,9 +550,10 @@ locks (question 10).
    - Two stations with separate config and data folders do not block each other.
 2. **One `smd` per station.** A second `smd` exits non-zero at once and writes nothing but its
    lock files (question 6): no `config.json` (not even on a first run, where one would otherwise be
-   seeded), no database, no log line and no directory. The one exception is a data folder it
-   created under question 11 before another process locked it; it leaves that folder in place
-   (codex-375).
+   seeded), no database, no log line and no directory. The one exception is a folder it created
+   before another process locked it: the default config folder on a first run (question 9) or the
+   data folder (question 11). It leaves that folder in place, and never opens or seeds
+   `config.json` there (codex-375, codex-376).
    - If the config folder is held, it refuses before reading `config.json`. A missing or malformed
      file then gives the same refusal, not a parse error.
    - If only a shared data folder is held, it refuses after reading `config.json` and before any
@@ -596,16 +599,29 @@ locks (question 10).
      example `ENOLCK`, "the kernel ran out of memory for allocating lock records", `flock(2)`) is
      reported with its actual error, under the generic failure code (question 7). It leaves the
      lock file in place, changes no station data, and a later run can take the lock (codex-375).
+     A new file it created stays at its exact path, empty and 0600, though no one locked the
+     folder. The generic code is not in `RestartPreventExitStatus`, so the unit may retry it
+     (`packaging/smd.service:30-38`; codex-376).
 7. **The lock file is safe to meet.**
    - It is created owner-only (0600), without following a symlink. It is opened, created if
      missing, and then locked, in two steps, as `desktopid` does (question 12).
    - An existing one that is not a regular file, is owned by another user or has another mode is
      refused, left unchanged, and reported with its own message, distinct from "in use". This
      reuses `desktopid`'s checks (codex-054).
-   - A restrictive umask can give a new lock file another mode: the mode of a created file is
-     "(mode & ~umask)" (`open(2)`), so a umask of 0200 turns 0600 into 0400 (codex-375). Such a
-     file is refused as an unsafe lock file and left unchanged, as an existing one would be, and
-     the operator removes it.
+   - An existing lock file that cannot be opened for writing (`EACCES`), or that is a symbolic
+     link (`ELOOP` with `O_NOFOLLOW`, `open(2)`), gets the unsafe-lock-file refusal too, naming
+     what is wrong. A lock file that does not exist and cannot be created, for example in a folder
+     the user cannot write, gets the generic failure code (claude-799, from codex-376).
+   - A restrictive umask can give a new lock file another mode. In the absence of a default ACL,
+     the mode of a created file is "(mode & ~umask)" (`open(2)`, `umask(2)`), so a umask of 0200
+     turns 0600 into 0400 (codex-375). Such a file is refused as an unsafe lock file and left
+     unchanged, as an existing one would be, and the operator removes it.
+
+     The creating run may hold a read/write descriptor ("the open() call that creates a read-only
+     file may well return a read/write file descriptor", `open(2)`). A later run with a normal
+     umask cannot open the file for writing (`EACCES`). Both get the unsafe-lock-file refusal, and
+     the same empty 0400 file remains. The umask must be corrected before the file is removed, or
+     the next creation fails the same way (codex-376).
 
      Claude's reading of the rule above, ruled the same day ("go with your recommendations"; ADR
      0105's third amendment). Setting the mode of a file just created would let a second process
@@ -681,9 +697,19 @@ offline command and not `smd`):
     - a third contender with A's `config.json` reaches the folder and refuses there, then succeeds
       after B exits;
   - a lock call that fails with `ENOLCK` (injected), apart from contention: the actual error, the
-    file left in place, no station data touched, and a later run taking the lock;
-  - a restrictive umask, in a separate process: the new file is refused as unsafe and left
-    unchanged.
+    new file at its exact path, empty and 0600, no station data touched, and a later run taking
+    the lock;
+  - a restrictive umask of 0200, in a separate process, in a folder without a default ACL: the
+    creating run and a retry with a normal umask both exit with the unsafe-lock-file code, and the
+    same empty 0400 file remains;
+- added after codex-376:
+  - an existing lock file that is a symbolic link, and one the user cannot write: each refused
+    with the unsafe-lock-file code and left unchanged; no lock file in a folder the user cannot
+    write: the generic code, and nothing created;
+  - a first run of two daemons on the same absent default config folder, A paused after it
+    creates the folder and opens the new lock file: A refuses, leaves the folder in place, and
+    never opens or seeds `config.json`;
+  - every other comparison in these tests stays strict.
 
 **Questions for the operator (ruled 2026-12-19, each as Claude recommended):**
 1. **Read-only modes take no lock** (criterion 4). ADR 0105 says every offline command takes it,

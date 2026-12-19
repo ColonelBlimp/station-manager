@@ -392,10 +392,17 @@ recommendations"). Question 11 is as Codex recommended, which Claude supported (
 - **No process removes or replaces a lock file**, not even its holder on exit. Otherwise one
   process could still hold the old file while another creates and locks a new one.
 - **A lock file a restrictive umask leaves unusable** (ruled later the same day, "go with your
-  recommendations", as Claude read criterion 7; codex-375). A created file's mode is "(mode &
-  ~umask)" (`open(2)`), so a umask such as 0200 makes a new lock file 0400. It is refused as an
-  unsafe lock file and left unchanged, and the operator removes it. Its creator does not correct
-  the mode: a second process could see the wrong mode before it was set and refuse wrongly.
+  recommendations", as Claude read criterion 7; codex-375). In the absence of a default ACL, a
+  created file's mode is "(mode & ~umask)" (`open(2)`, `umask(2)`), so a umask such as 0200 makes
+  a new lock file 0400. It is refused as an unsafe lock file and left unchanged, and the operator
+  removes it. Its creator does not correct the mode: a second process could see the wrong mode
+  before it was set and refuse wrongly.
+
+  A later run that cannot open the file for writing (`EACCES`) gets the same refusal. The file
+  stays at its exact path, empty and 0400, though no one locked the folder. So does a new 0600
+  file after a lock call that fails as `ENOLCK` (W-0033 criterion 6). Apart from a kill between
+  creating and locking (question 12), these are the only cases where a new lock file stays in a
+  folder no one locked (codex-376).
 
 ## Triggers to revisit
 
