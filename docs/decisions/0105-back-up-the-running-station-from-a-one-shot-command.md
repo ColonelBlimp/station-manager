@@ -10,7 +10,7 @@ date: 2026-12-18
 **Accepted 2026-12-18 by the operator ("I accept"), from Claude's draft for W-0033. Its four
 questions were ruled the same day, as recommended. It chooses how to meet W-0033's criteria 1 to
 10, accepted 2026-12-17, and does not change them. The build begins in a later session, with
-slice 1.**
+slice 1. Amended 2026-12-19: the lock and the journal of decision 6 (Amendment, below).**
 
 ## Context
 
@@ -49,10 +49,10 @@ shape it:
    - a station generation: a counter that moves on every change that makes the station not quiet,
      and on no other. That is an app admitted, an upload row queued in any archive, keying or an
      FT8 arm, work beginning, an archive or default-logbook change, and, while evidence sync is
-     on, an evidence row written or a loss interval opened. Turning evidence sync on moves it only
-     when unsent, unquarantined evidence or an open loss interval would then block; with neither,
-     the station stays quiet and the generation stays (codex-369). Evidence with sync off does
-     not move it, since ruling (e) does not let it block (codex-368).
+     on, an evidence row written or a loss interval opened. Evidence with sync off does not move
+     it, since ruling (e) does not let it block (codex-368). Evidence sync cannot be turned on in a
+     running daemon (below), so the generation has no sync transition (corrected 2026-12-19,
+     codex-370).
      The generation moves before the change is admitted, under the same lock, so a reading taken
      after the change, or after the change reaches a file, sees it moved;
    - the current state: whether an app lifetime is admitted; keying, uncertain TX and an FT8 arm;
@@ -62,10 +62,19 @@ shape it:
 
    "Sync on" here and in decision 3 means the saved setting, `evidence.sync`, not a running sync
    worker. The daemon goes on without evidence when its store fails to open or start
-   (`cmd/smd/lifecycle_adapters.go:570-585`), so a stopped worker does not show that the Operator
-   turned sync off (codex-369). The daemon sees a saved change at once
-   (`internal/config/config.go:2416`); the change takes effect at the next start, which the run
-   identifier catches.
+   (`cmd/smd/lifecycle_adapters.go:570-585`). It starts no evidence worker while capture is off
+   (`internal/evidence/service.go:387-390`). A stopped worker therefore does not show that the
+   Operator turned sync off (codex-369).
+
+   The setting is file-only (`docs/v2-design/config.md:416-417`):
+   - the configuration save carries no evidence field (`internal/api/handler_config.go`);
+   - the daemon keeps the copy it read at start (`internal/config/config.go:2416-2420`);
+   - the file is not edited while the daemon runs (`config.md:19-21`).
+
+   It changes only across a restart, and the run identifier catches a restart.
+
+   Corrected 2026-12-19 (codex-370): this paragraph said the daemon sees a saved change at once,
+   which is not so for this setting.
 
    The command reads it before and after the copy. It rejects the copy if any condition fails, or
    if the run identifier or the generation differs between the readings. Two idle readings are not
@@ -232,10 +241,15 @@ Each criterion's observable requirement is a test of the slice that builds it (c
    sync on. With the app closed and every other gate clear: an unsent, unquarantined evidence row
    written with sync on between the readings rejects the copy, even if it was sent before the
    second reading; with sync off, such a write, or an open loss interval, lets the backup go
-   ahead; and quarantined evidence is reported separately (codex-368). Turning sync on between the
-   readings with no unsent, unquarantined evidence and no open interval lets the backup go ahead;
-   turning it on with such evidence rejects the copy, even if that evidence is sent before the
-   second reading. Sync saved on with its worker not running counts as sync on (codex-369).
+   ahead; and quarantined evidence is reported separately (codex-368).
+
+   Eligibility is tested as logic on the copy. With the copied `config.json` saying sync on:
+   - a copy holding no unsent, unquarantined evidence and no open interval is eligible;
+   - a copy holding such evidence is not.
+
+   Sync on with no worker running still counts as sync on. With valid credentials, capture off and
+   existing unsent, unquarantined evidence, the backup is refused (codex-370; this corrects the
+   codex-369 test line, which assumed sync could be turned on between the readings).
 4. **Checked and whole:** the file is read back before it is published; an interrupted backup
    leaves nothing that looks finished; an existing backup is never replaced or removed.
 5. **Private:** the staging and the file are owner-only from creation, and the command says that
@@ -272,6 +286,46 @@ The operator: "go with your recommendations, smd backup and smd restore-backup".
 
 Ruled: (1) `smd backup` and `smd restore-backup`; (2) one compressed file; (3) into the managed
 directory, with the catalogue changed and the change reported; (4) a second daemon refuses to start.
+
+## Amendment (2026-12-19) — a two-step lock, read-only modes exempt, the journal's place
+
+The operator ruled W-0033's five slice-1 questions on 2026-12-19, as Claude recommended ("go with
+your recommendations, keep the ADR correction"). Codex supported questions 1 and 3 (codex-370).
+This amends decisions 6 and 7, test 8 and the crash-loop consequence. The slice's criteria are in
+W-0033, "Slice 1: the data-folder lock". The operator kept the same day's correction to decision 2
+and test 3 (evidence sync is file-only).
+
+- **The lock in two steps** (decision 6).
+  - Every lock taker first locks the folder that holds `config.json`, before it reads or seeds
+    that file.
+  - When `config.json` names a `data_dir` in another folder, the taker locks that folder too. It
+    does so before any write, log, database or service contact.
+  - A folder reached by two paths is locked once.
+  - The lock does not wait (`LOCK_NB`).
+  - Two data folders that name the same external archive are not guarded.
+- **Read-only modes take no lock** (decision 6). These are `smd config-check`, which the update
+  procedure runs beside the old daemon, `smd import --dry-run`, `smd provision --list` and `smd
+  provision --dry-run`. `smd restore --dry-run` takes the lock.
+- **The journal check** (decision 6, test 8). Every lock taker refuses while a restore journal
+  exists, except for what its phase allows. So do the read-only modes that read station state:
+  all of them but `import --dry-run`. The check is built with slice 4, where the journal arrives.
+- **Where the journal is kept.** It must be found without reading `config.json`, because a crash
+  can leave `config.json` moved aside. A writer must then find the guard before a first-run seed,
+  even when the data folder is redirected.
+
+  Decision 7 put the journal in the data directory. Claude's reading of this ruling is that it is
+  kept instead in the folder that holds `config.json`, beside that folder's lock. Slice 4's tests
+  settle this.
+- **No retry under the service** (the crash-loop consequence). A lock refusal has its own exit
+  code, for "in use" and for an unsafe lock file alike, and `packaging/smd.service` names that
+  code in `RestartPreventExitStatus`. The planned exit 3 is unchanged.
+
+  The unit stops in `failed` at once, and `smctl start` reports that the station is in use. How
+  the journal refusal is reported is settled with slice 4.
+- **The words.** For a station in use, Codex's wording (codex-370): `<command>: station folder
+  <folder> is in use. Wait for the other command to finish, or stop the daemon (smctl stop for the
+  service), then retry. No station data changed.` An unsafe lock file has its own message, which
+  names the file and says it was left unchanged.
 
 ## Triggers to revisit
 

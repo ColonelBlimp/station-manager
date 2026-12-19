@@ -9,7 +9,9 @@ daemon stopped (ruled the same day). On 2026-12-17 the operator ruled on all eig
 (Operator rulings, below), adopted a quiet-station precondition, the app closed and nothing keyed
 (criterion 3), and ruled the rest of that discussion, including what follows when SM Cloud and a
 backup differ. Rebuilding a station that has no backup, and an on-demand integrity check, were ruled
-out of this item (Q8). No code.
+out of this item (Q8). No code. ADR 0105, the mechanism, was accepted 2026-12-18; slice 1's
+criteria (the data-folder lock) were drafted 2026-12-19, below; its five questions were ruled the
+same day, and the criteria as a whole are not yet accepted.
 **Outcome (draft):** the operator can take a backup of the whole station whenever the station is
 quiet (the app closed and nothing keyed; ruled 2026-12-17), and can restore it, on this computer or
 on a new install, so that Station Manager starts with every logbook, contact, setting, credential,
@@ -470,6 +472,158 @@ restore relies on after the stop.
 The question for the operator was whether a restore relies on the stopped files alone (Claude), or
 also needs the last run's own record of how it ended (Codex). Ruled 2026-12-17, Claude's reading
 (the operator: "go with your recommendation, stopped files alone").
+
+## Slice 1: the data-folder lock (criteria drafted 2026-12-19; questions ruled the same day)
+
+ADR 0105 decision 6, build-order slice 1. These are Claude's draft criteria for the operator's
+ruling, revised after codex-370. The operator ruled questions 1 to 5 as recommended on 2026-12-19
+("go with your recommendations, keep the ADR correction"), and ADR 0105 records them as an
+amendment. The criteria as a whole are not yet accepted. No code has been written.
+
+**Outcome:** while one process works on the station's data, nothing else can work on that data. A
+second `smd`, and any offline command that would open or change station files, refuses at once. It
+changes nothing, starts nothing, and says what to do. This holds even when the second process uses
+another listener port. Once the holder exits, for any reason, they can run.
+
+**Nearest confusable outcome: today's accidental guard.** A second `smd` fails only when it cannot
+bind the listener. By then it has loaded `config.json`, may have written it (`cmd/smd/main.go:227`,
+first-run seed; `:276`, resolved-value persist), opened the databases, started forwarders and tried
+the rig's serial port (2026-10-21). Any refusal that comes after one of those steps does not meet
+this outcome.
+
+**What exists today:**
+- Nothing checks for a running `smd`. `smd import`, `smd restore` and `smd provision` only say the
+  daemon must be stopped (`docs/install.md:323-331`, their flag help). `smctl import` stops the
+  service first (`scripts/smctl.sh:144-159`). A raw command run beside the daemon races it on the
+  same files.
+- Only the service unit (`packaging/smd.service`) and a hand-run `smd` start the daemon. The
+  desktop app spawns no process (`desktop/src` has no `child_process`).
+- The lock precedent is `internal/desktopid/desktopid.go:374-416`. It waits for the lock; this lock
+  must not wait (`LOCK_NB`).
+
+**Criteria (draft):**
+1. **Two folders, each locked once.**
+   - Every lock taker first locks the folder that holds `config.json`, before it reads or seeds
+     that file. This is `--config`'s folder, else `SM_WORKING_DIR`, else the XDG data folder.
+   - If `config.json` names a `data_dir` in another folder, the taker locks that folder too. It
+     does so after reading `config.json`, and before it writes anything, opens the log or a
+     database, or contacts any service. The data folder decides which databases are shared
+     (`internal/archive/paths.go:61-74`).
+   - A folder reached by two paths, such as through a symbolic link, counts as one folder and is
+     locked once.
+   - Two stations with separate config and data folders do not block each other.
+2. **One `smd` per station.** A second `smd` exits non-zero at once and writes nothing: no
+   `config.json` (not even on a first run, where one would otherwise be seeded), no database, no
+   log line and no directory.
+   - If the config folder is held, it refuses before reading `config.json`. A missing or malformed
+     file then gives the same refusal, not a parse error.
+   - If only a shared data folder is held, it refuses after reading `config.json` and before any
+     write.
+   - Its message goes to stderr, which is the journal under the unit. It does not go to
+     `smd.log`, since the holder may be a restore that is moving the log folder.
+3. **The offline commands refuse while the station is in use.** This covers `smd import`, `smd
+   restore` (with or without `--dry-run`) and a real run of `smd provision`. Each refuses by the
+   same two-folder rule, before it contacts SM Cloud, and changes nothing.
+4. **Read-only modes still run beside the daemon** (question 1). These take no lock:
+   - `smd config-check`: the update procedure runs it while the old daemon is still serving
+     (`docs/install.md:515`);
+   - `smd import --dry-run`: it parses the ADIF file only (`cmd/smd/import.go:94-102`);
+   - `smd provision --list`: it reads `config.json` and SM Cloud;
+   - `smd provision --dry-run`: it also checks for files in the archive folder
+     (`internal/archive/provision.go:180-190`).
+
+   Running beside the daemon differs from running during an unfinished restore. Of the four, only
+   `import --dry-run` reads no station state; the other three must also find the restore guard
+   (question 4).
+5. **The lock is held for the whole run, and only one process holds it at a time.**
+   - Two offline commands exclude each other.
+   - `smd` holds it through its startup fallback to the last working archive
+     (`cmd/smd/main.go:1152-1178`) and through shutdown, until the process exits.
+   - An archive activation and `POST /v1/restart` both end the process and let the unit start a
+     new one (`internal/archive/activate.go:283-293`, `cmd/smd/lifecycle_adapters.go:1211-1220`).
+     The new process takes the lock again.
+   - If an offline command takes the lock in that gap, the new daemon refuses and is not retried
+     (criterion 8). The operator then starts it again.
+6. **A process that dies frees the lock.** After `smd` or an offline command is killed (SIGKILL),
+   the next start or command takes the lock with nothing to clear by hand. A leftover lock file
+   does not block.
+7. **The lock file is safe to meet.**
+   - It is created owner-only (0600), without following a symlink.
+   - An existing one that is not a regular file, is owned by another user or has another mode is
+     refused, left unchanged, and reported with its own message, distinct from "in use". This
+     reuses `desktopid`'s checks (codex-054).
+   - It is not station data: a backup never holds it and a restore never moves it (slices 3 and
+     4).
+8. **A refused start under the service is not retried** (question 3).
+   - A refusal (in use, or an unsafe lock file) has its own exit code, which `packaging/smd.service`
+     names in `RestartPreventExitStatus`. The planned exit 3 stays as it is.
+   - The unit stops in `failed` at once. `smctl start` reports that the station is in use, where
+     today it reports every failed start as a crash (`scripts/smctl.sh:91-102`).
+   - The unit does not start `smd` by itself when the holder finishes, for example after a
+     restore.
+9. **The documentation matches.** `docs/install.md` says:
+   - that the offline commands refuse while the station is in use;
+   - that the four read-only modes still run beside the daemon;
+   - that during the first update to a build with the lock, the old daemon still serving holds no
+     lock (`docs/install.md:501-525`). An offline command run before the restart is not refused,
+     so the daemon must be stopped by hand, as today.
+
+   Each command's help agrees.
+
+**Limits, stated and not guarded:**
+- Two separate data folders can still name the same external archive, which lives outside both.
+- A hand-run `smd` follows `XDG_DATA_HOME`, while the unit fixes `SM_WORKING_DIR` to the default
+  folder (`packaging/smd.service:22`, `internal/utils/working_dir.go:35-54,91-102`). With another
+  `XDG_DATA_HOME`, a hand-run `smd` finds another station, and its lock guards that station only.
+
+**Words** (question 5, ruled 2026-12-19; Codex's wording, codex-370, as the holder may be an
+offline command and not `smd`):
+- in use: `<command>: station folder <folder> is in use. Wait for the other command to finish, or
+  stop the daemon (smctl stop for the service), then retry. No station data changed.`
+- an unsafe lock file: `<command>: the lock file <path> cannot be used: <reason>. It was left
+  unchanged; no station data changed.`
+
+**Tests the criteria call for:**
+- a held config folder with `config.json` missing, and again with it malformed;
+- two `config.json` files sharing one data folder;
+- two independent stations;
+- one folder reached by two paths;
+- an offline command winning the restart gap;
+- the lock taken again after the holder exits, and after it is killed;
+- an unsafe lock file of each kind;
+- the read-only modes running beside a held lock.
+
+**Questions for the operator (ruled 2026-12-19, each as Claude recommended):**
+1. **Read-only modes take no lock** (criterion 4). ADR 0105 says every offline command takes it,
+   but the update procedure runs `config-check` beside the running daemon, and a lock there would
+   break that procedure.
+
+   Claude's recommendation, which Codex supports (codex-370): exempt `config-check`, `import
+   --dry-run`, `provision --list` and `provision --dry-run`. `restore --dry-run` keeps the lock,
+   since it reads the archive as a stopped file (`cmd/smd/restore.go:51-53`). The exception would
+   go into ADR 0105 as a dated amendment.
+2. **Two folders, not one** (criterion 1). This replaces Claude's first draft (claude-789), which
+   locked the config folder alone. Two config folders can share one `data_dir`, so that draft
+   lost the exclusion the ADR accepted (codex-370).
+
+   Claude's recommendation: lock the config folder before reading `config.json`, then the data
+   folder when it differs. This is ADR 0105's "data-directory lock", taken in two steps; the ADR
+   would record the two steps as a dated amendment.
+3. **A refused start under the service** (criterion 8). Claude's recommendation, which Codex
+   supports: no retry, with its own exit code. The alternative is today's bounded retry:
+   `Restart=on-failure` every 5 s, stopping after 5 failures in 120 s
+   (`packaging/smd.service:14-15,30,38`). With retry, `smd` could start by itself when a long
+   offline command, such as a restore, finished.
+4. **The restore guard comes with the restore** (slice 4). Slice 1 is the lock alone, as the
+   accepted build order has it.
+
+   Slice 4 then adds the journal check to every lock taker and to the three read-only modes that
+   read station state. It is tested with a crash that left `config.json` moved aside: every
+   writer must find the guard before a first-run seed, even when the data folder is redirected.
+   The journal therefore has to be found without reading `config.json`.
+
+   ADR 0105 decision 6 and test 8 would be aligned with this as a dated amendment (codex-370).
+5. **The words** above.
 
 ## Questions for the operator (as asked; the rulings are above)
 
