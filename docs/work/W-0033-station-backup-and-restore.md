@@ -11,8 +11,8 @@ daemon stopped (ruled the same day). On 2026-12-17 the operator ruled on all eig
 backup differ. Rebuilding a station that has no backup, and an on-demand integrity check, were ruled
 out of this item (Q8). No code. ADR 0105, the mechanism, was accepted 2026-12-18; slice 1's
 criteria (the data-folder lock) were drafted 2026-12-19, below; its five questions were ruled the
-same day, five more (codex-371, codex-373) were ruled the same day, and the criteria as a whole
-are not yet accepted.
+same day, five more (codex-371, codex-373) and two more (codex-374) were ruled the same day, and the
+criteria as a whole are not yet accepted.
 **Outcome (draft):** the operator can take a backup of the whole station whenever the station is
 quiet (the app closed and nothing keyed; ruled 2026-12-17), and can restore it, on this computer or
 on a new install, so that Station Manager starts with every logbook, contact, setting, credential,
@@ -474,7 +474,7 @@ The question for the operator was whether a restore relies on the stopped files 
 also needs the last run's own record of how it ended (Codex). Ruled 2026-12-17, Claude's reading
 (the operator: "go with your recommendation, stopped files alone").
 
-## Slice 1: the data-folder lock (criteria drafted 2026-12-19; questions 1-10 ruled the same day)
+## Slice 1: the data-folder lock (criteria drafted 2026-12-19; questions 1-12 ruled the same day)
 
 ADR 0105 decision 6, build-order slice 1. These are Claude's draft criteria for the operator's
 ruling, revised after codex-370. The operator ruled questions 1 to 5 as recommended on 2026-12-19
@@ -483,7 +483,10 @@ amendment. Revised again after codex-371 (claude-792): the outcome, criteria 1 a
 are clarified, and questions 6 to 8 were opened. Revised again after codex-373 (claude-793): a wrong
 claim about missing configs is corrected, and questions 9 and 10 were opened. The operator ruled
 questions 6 to 10 as recommended the same day ("go with your recommendations"), and ADR 0105
-records them as a second amendment. The criteria as a whole are not yet accepted. No code has been
+records them as a second amendment. Revised again after codex-374 (claude-795): wording, a rule
+that no process removes a lock file, and questions 11 and 12. The operator ruled those the same
+day ("go with your recommendations"): 11 as both recommended, 12 as Claude recommended. ADR 0105
+records them as a third amendment. The criteria as a whole are not yet accepted. No code has been
 written.
 
 **Outcome:** while one process holds the station, no other process that takes the lock can work on
@@ -496,11 +499,11 @@ read-only modes of criterion 4 take no lock and still run.
 **Nearest confusable outcome: today's accidental guard.** A second `smd` fails only when it cannot
 bind the listener. By then it has loaded `config.json`, may have written it (`cmd/smd/main.go:227`,
 first-run seed; `:276`, resolved-value persist), opened the databases, started forwarders and tried
-the rig's serial port (2026-10-21). A refusal that comes after a write, a database or log open, a
-service contact or the rig does not meet this outcome. The only read allowed before a refusal is
-`config.json`, from a folder the process already holds, to find a data folder kept elsewhere
-(criterion 2; codex-371). For a real import, this means the ADIF file is read after the locks
-(question 10).
+the rig's serial port (2026-10-21). A refusal that comes after a write to station data, a database
+or log open, a service contact or the rig does not meet this outcome. The only read allowed before
+a refusal is `config.json`, from a folder the process already holds, to find a data folder kept
+elsewhere (criterion 2; codex-371). For a real import, this means the ADIF file is read after the
+locks (question 10).
 
 **What exists today:**
 - Nothing checks for a running `smd`. `smd import`, `smd restore` and `smd provision` only say the
@@ -518,21 +521,26 @@ service contact or the rig does not meet this outcome. The only read allowed bef
      that file. This is `--config`'s folder, else the folder the canonical resolver gives:
      `SM_WORKING_DIR`, else the XDG data folder for a binary in a system path, else the
      executable's own folder (`internal/utils/working_dir.go:25-55`; codex-371).
-   - Only the daemon seeds `config.json` (question 9). If that folder does not exist, an offline
-     command creates nothing, not even its lock file, and reports the missing `config.json`. If
-     the folder exists without `config.json`, a real import and both restore modes refuse, naming
-     its path, and leave nothing but the lock file. On a first run, `smd` creates the folder as
-     today, then locks it before it seeds `config.json`.
-   - Corrected 2026-12-19 (codex-373): the draft said every offline command already does this. Only
-     `smd provision` does (`cmd/smd/provision_cmd_test.go:520-549`). A real `smd import` and both
+   - Only the daemon seeds `config.json`, and only with the default path (question 9). If that
+     folder does not exist, an offline lock taker creates nothing, not even its lock file, and
+     reports the missing `config.json`. If the folder exists without `config.json`, a real import
+     and both restore modes refuse, naming its path, and leave nothing but the lock file. On a
+     first run with the default path, `smd` creates the folder as today, then locks it before it
+     seeds `config.json`. A missing `--config` path fails, as today.
+   - Corrected 2026-12-19 (codex-373): the draft said every offline command already does this. Among
+     the lock takers, only `smd provision` does (`cmd/smd/provision_cmd_test.go:520-549`); the
+     exempt `smd config-check` also leaves a missing folder absent
+     (`cmd/smd/config_check_test.go:13-28`; codex-374). A real `smd import` and both
      `smd restore` modes, run without `--config`, go through `loadConfig`. That creates the folder
      and seeds a default `config.json` (`cmd/smd/import.go:105`, `cmd/smd/restore.go:88`,
      `cmd/smd/main.go:919-931,955-977`). An explicit `--config` path that is missing already
      fails without creating anything.
    - If `config.json` names a `data_dir` in another folder, the taker locks that folder too. It
-     does so after reading `config.json`, and before it writes anything, opens the log or a
-     database, or contacts any service. The data folder decides which databases are shared
+     does so after reading `config.json`, and before it writes any station data, opens the log or
+     a database, or contacts any service. The data folder decides which databases are shared
      (`internal/archive/paths.go:61-74`).
+   - If that data folder does not exist, the daemon creates it and locks it before any station
+     write. An offline lock taker refuses, naming the folder, and leaves it absent (question 11).
    - A folder reached by two paths, such as through a symbolic link, counts as one folder and is
      locked once.
    - Two stations with separate config and data folders do not block each other.
@@ -542,7 +550,7 @@ service contact or the rig does not meet this outcome. The only read allowed bef
    - If the config folder is held, it refuses before reading `config.json`. A missing or malformed
      file then gives the same refusal, not a parse error.
    - If only a shared data folder is held, it refuses after reading `config.json` and before any
-     write.
+     write to station data.
    - Its message goes to stderr, which is the journal under the unit. It does not go to
      `smd.log`, since the holder may be a restore that is moving the log folder.
    - Any other startup failure is written only into a folder the process holds, else to stderr
@@ -577,8 +585,12 @@ service contact or the rig does not meet this outcome. The only read allowed bef
 6. **A process that dies frees the lock.** After `smd` or an offline command is killed (SIGKILL),
    the next start or command takes the lock with nothing to clear by hand. A leftover lock file
    does not block.
+   - No process removes or replaces a lock file, not even its holder on exit. Otherwise one process
+     could still hold the old file while another creates and locks a new one, and both would run.
+     A refused process leaves the file as it found it (codex-374).
 7. **The lock file is safe to meet.**
-   - It is created owner-only (0600), without following a symlink.
+   - It is created owner-only (0600), without following a symlink. It is opened, created if
+     missing, and then locked, in two steps, as `desktopid` does (question 12).
    - An existing one that is not a regular file, is owned by another user or has another mode is
      refused, left unchanged, and reported with its own message, distinct from "in use". This
      reuses `desktopid`'s checks (codex-054).
@@ -640,7 +652,13 @@ offline command and not `smd`):
   - for a real import and both restore modes: a missing config folder, and an existing folder with
     no `config.json`, each with the default path and with an explicit `--config` (question 9);
   - `import --dry-run` with no station still parses its file;
-  - a busy station refuses a real import before the ADIF file is opened (question 10).
+  - a busy station refuses a real import before the ADIF file is opened (question 10);
+- added after codex-374:
+  - a valid `config.json` whose data folder does not exist, for the daemon and for each offline
+    lock taker, a real import's ADIF file left unopened (question 11);
+  - two first uses at once, released together by a barrier: exactly one wins, the loser refuses
+    and leaves the lock file as it was, and a third contender refuses until the winner exits
+    (question 12).
 
 **Questions for the operator (ruled 2026-12-19, each as Claude recommended):**
 1. **Read-only modes take no lock** (criterion 4). ADR 0105 says every offline command takes it,
@@ -746,6 +764,37 @@ offline command and not `smd`):
     station refuses at once. It then reads the file before it opens any database. A bad file on a
     busy station then reports "in use", not the parse error. `import --dry-run` takes no lock and
     keeps today's order.
+
+**Questions 11 and 12 (codex-374; ruled 2026-12-19: 11 as recommended, 12 as Claude recommended):**
+
+11. **A data folder that does not exist** (criterion 1). If `config.json` names a `data_dir` that
+    is absent, that folder's lock file has nowhere to go. Today a run can create the folder.
+    `config.Service.Initialize` calls `utils.WorkingDir` on it, which creates it
+    (`internal/config/config.go:2620-2632`, `internal/utils/working_dir.go:57-70`). The SQLite open
+    creates its database folder (`internal/database/sqlite/internal.go:187`).
+
+    Codex's recommendation, which Claude supports: the daemon creates the data folder and locks it
+    before any station write. An offline lock taker refuses, naming the folder, and leaves it
+    absent; a real import leaves its ADIF file unopened. This changes today's offline behaviour,
+    where a run could create the folder. It matches question 9: only the daemon creates a station.
+12. **Two first uses at once** (question 6). Like `desktopid`
+    (`internal/desktopid/desktopid.go:381-397`), the lock comes in two steps: the file is opened,
+    created if missing, and then locked. With `LOCK_NB`, process A can create the file and pause.
+    Process B can then lock it first, and A refuses, having created a file in a folder it never
+    locked (codex-374).
+
+    Codex's recommendation: no other process can win between creation and locking. One way is to
+    create the file already locked, unnamed or under a temporary name, and then link it into place.
+
+    Claude's recommendation: keep the two steps and the `desktopid` precedent. The folder ends the
+    same either way: one empty 0600 lock file, held by the winner, and the loser refuses. Only a
+    kill inside that window leaves a file no one locked, and criterion 6 already lets the next run
+    use it. A file that appears already locked needs an unnamed file, which is Linux-only, or a
+    temporary name, which a kill can leave behind; that is machinery for no difference anyone could
+    see. Under this reading, question 6's "a folder the command actually locked" means a folder a
+    lock taker locked in that run.
+
+    Both are tested the same way (tests, above).
 
 ## Questions for the operator (as asked; the rulings are above)
 

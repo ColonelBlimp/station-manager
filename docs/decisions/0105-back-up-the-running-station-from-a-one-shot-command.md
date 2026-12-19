@@ -10,7 +10,7 @@ date: 2026-12-18
 **Accepted 2026-12-18 by the operator ("I accept"), from Claude's draft for W-0033. Its four
 questions were ruled the same day, as recommended. It chooses how to meet W-0033's criteria 1 to
 10, accepted 2026-12-17, and does not change them. The build begins in a later session, with
-slice 1. Amended twice on 2026-12-19: the lock and the journal of decision 6 (Amendments,
+slice 1. Amended three times on 2026-12-19: the lock and the journal of decision 6 (Amendments,
 below).**
 
 ## Context
@@ -367,6 +367,26 @@ to ADR 0088's ruling A. The criteria are in W-0033, "Slice 1: the data-folder lo
 - **A real import locks first** (question 10). A real `smd import` takes both locks before it
   reads the ADIF file, so a busy station refuses at once. `smd import --dry-run` takes no lock
   and keeps today's order.
+
+## Amendment (2026-12-19, third) — an absent data folder, creating the lock file
+
+The operator ruled W-0033's slice-1 questions 11 and 12 on 2026-12-19 ("go with your
+recommendations"). Question 11 is as Codex recommended, which Claude supported (codex-374). Question
+12 is as Claude recommended, not Codex's alternative (claude-795).
+
+- **An absent data folder** (question 11). When `config.json` names a `data_dir` that does not
+  exist, the daemon creates it and locks it before any station write. An offline lock taker
+  refuses, naming the folder, and leaves it absent. A real import leaves its ADIF file unopened.
+  Today a run can create the folder (`internal/config/config.go:2620-2632`).
+- **Creating the lock file** (question 12). The lock file is opened, created if missing, and then
+  locked, in two steps, as `desktopid` does (`internal/desktopid/desktopid.go:381-397`).
+
+  Two first uses at once end with one lock file, held by the winner, and the loser refuses. Codex's
+  alternative was to create the file already locked and link it into place; it was not chosen.
+  The second amendment's "a folder the command actually locked" means a folder a lock taker locked
+  in that run.
+- **No process removes or replaces a lock file**, not even its holder on exit. Otherwise one
+  process could still hold the old file while another creates and locks a new one.
 
 ## Triggers to revisit
 
