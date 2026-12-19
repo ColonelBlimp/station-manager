@@ -379,14 +379,23 @@ recommendations"). Question 11 is as Codex recommended, which Claude supported (
   refuses, naming the folder, and leaves it absent. A real import leaves its ADIF file unopened.
   Today a run can create the folder (`internal/config/config.go:2620-2632`).
 - **Creating the lock file** (question 12). The lock file is opened, created if missing, and then
-  locked, in two steps, as `desktopid` does (`internal/desktopid/desktopid.go:381-397`).
+  locked, in two steps, as `desktopid` does (`internal/desktopid/desktopid.go:381-397`), but
+  without waiting (`LOCK_NB`).
 
   Two first uses at once end with one lock file, held by the winner, and the loser refuses. Codex's
-  alternative was to create the file already locked and link it into place; it was not chosen.
+  alternative was that no other process could win between creation and locking (codex-374). It
+  was not chosen. Claude's example of one way to do that was to create the file already locked
+  and link it into place. Attribution corrected the same day (codex-375): an earlier wording
+  credited that example to Codex.
   The second amendment's "a folder the command actually locked" means a folder a lock taker locked
   in that run.
 - **No process removes or replaces a lock file**, not even its holder on exit. Otherwise one
   process could still hold the old file while another creates and locks a new one.
+- **A lock file a restrictive umask leaves unusable** (ruled later the same day, "go with your
+  recommendations", as Claude read criterion 7; codex-375). A created file's mode is "(mode &
+  ~umask)" (`open(2)`), so a umask such as 0200 makes a new lock file 0400. It is refused as an
+  unsafe lock file and left unchanged, and the operator removes it. Its creator does not correct
+  the mode: a second process could see the wrong mode before it was set and refuse wrongly.
 
 ## Triggers to revisit
 
