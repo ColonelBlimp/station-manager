@@ -10,7 +10,8 @@ date: 2026-12-18
 **Accepted 2026-12-18 by the operator ("I accept"), from Claude's draft for W-0033. Its four
 questions were ruled the same day, as recommended. It chooses how to meet W-0033's criteria 1 to
 10, accepted 2026-12-17, and does not change them. The build begins in a later session, with
-slice 1. Amended 2026-12-19: the lock and the journal of decision 6 (Amendment, below).**
+slice 1. Amended twice on 2026-12-19: the lock and the journal of decision 6 (Amendments,
+below).**
 
 ## Context
 
@@ -315,17 +316,57 @@ and test 3 (evidence sync is file-only).
 
   Decision 7 put the journal in the data directory. Claude's reading of this ruling is that it is
   kept instead in the folder that holds `config.json`, beside that folder's lock. Slice 4's tests
-  settle this.
+  settle this. (Corrected by the second amendment, below: the guard is found from both folders.)
 - **No retry under the service** (the crash-loop consequence). A lock refusal has its own exit
   code, for "in use" and for an unsafe lock file alike, and `packaging/smd.service` names that
   code in `RestartPreventExitStatus`. The planned exit 3 is unchanged.
 
   The unit stops in `failed` at once, and `smctl start` reports that the station is in use. How
-  the journal refusal is reported is settled with slice 4.
+  the journal refusal is reported is settled with slice 4. (Refined by the second amendment,
+  below: two codes.)
 - **The words.** For a station in use, Codex's wording (codex-370): `<command>: station folder
   <folder> is in use. Wait for the other command to finish, or stop the daemon (smctl stop for the
   service), then retry. No station data changed.` An unsafe lock file has its own message, which
   names the file and says it was left unchanged.
+
+## Amendment (2026-12-19, second) — lock files, two refusal codes, the guard in both folders
+
+The operator ruled W-0033's slice-1 questions 6 to 10 on 2026-12-19, as recommended ("go with
+your recommendations"). Codex recommended questions 6, 8, 9 and 10 (codex-371, codex-373) and
+supported Claude's recommendation on question 7 (codex-373); Claude supported Codex's. This
+corrects the first amendment's journal place, refines its refusal code, and grants one exception
+to ADR 0088's ruling A. The criteria are in W-0033, "Slice 1: the data-folder lock".
+
+- **Lock files** (question 6). A lock file may be newly created at its exact path, in a folder the
+  command actually locked, empty and 0600. This is the one exception to ruling A (ADR 0088,
+  2026-10-14) on what "untouched" permits. It applies wherever a lock taker that is refused, or a
+  `restore --dry-run`, says it changed nothing. Every entry that existed before, a lock file
+  included, stays under strict comparison. The read-only modes take no lock and create none.
+- **Two refusal codes** (question 7; refines "No retry under the service"). "In use" and an
+  unsafe lock file each have their own exit code, and `packaging/smd.service` names both in
+  `RestartPreventExitStatus`.
+
+  `smctl start` reads the code from `ExecMainStatus` only when the failure belongs to this start
+  and `Result` is `exit-code`, since those properties can describe an earlier run
+  (`org.freedesktop.systemd1(5)`). It reports "in use" for the first code. For the second, it
+  says the lock file cannot be used and points to `journalctl --user -u smd`. Anything else keeps
+  today's message.
+- **The guard is found from both folders** (question 8; corrects Claude's reading of "Where the
+  journal is kept"). A restore's guard is found beside `config.json` before a seed, and in the
+  data folder before any use. One example is one authoritative journal plus a lasting marker in
+  the data folder. So a second `config.json` that names the same data folder also refuses.
+
+  A read-only mode that reads station state must not report from half-replaced files. An example
+  is a restore that starts while `provision --dry-run` waits for SM Cloud; that mode must refuse,
+  so a check at its start alone is not enough. This is built and tested in slice 4.
+- **Only the daemon seeds `config.json`** (question 9). A real `smd import` and both `smd restore`
+  modes refuse a missing `config.json`. They name its path and create nothing, apart from a lock
+  file in a folder that already exists. Today they seed one through `loadConfig`
+  (`cmd/smd/import.go:105`, `cmd/smd/restore.go:88`). `smd import --dry-run` still parses a file
+  with no station.
+- **A real import locks first** (question 10). A real `smd import` takes both locks before it
+  reads the ADIF file, so a busy station refuses at once. `smd import --dry-run` takes no lock
+  and keeps today's order.
 
 ## Triggers to revisit
 
