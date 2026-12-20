@@ -19,13 +19,18 @@
 //
 // The checks are desktopid's rules, not its code: that lock waits, and is private to its
 // package, and three checks do not earn a shared package.
+//
+// The folder is opened once, and the lock file is made relative to it (openat), so the file
+// locked and the folder recorded as held are always the same folder, however the path reaches
+// it: "a/link/.." is the folder the kernel reaches, not the lexical clean filepath.Join would
+// give (codex review of 592e74ba, P1).
 package stationlock
 
 import (
 	stderr "errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/ColonelBlimp/station-manager/internal/errors"
@@ -55,7 +60,8 @@ type Lock struct {
 	dir  string
 	path string
 	f    *os.File
-	id   os.FileInfo // the folder, for Set.Holds
+	dev  uint64 // the folder's identity, for Set.Holds
+	ino  uint64
 }
 
 // Test seams: the lock call (to inject a failure such as ENOLCK) and the owner check.
@@ -78,14 +84,24 @@ func statOwner(fi os.FileInfo) (int, bool) {
 // is a missing lock file that cannot be created.
 func Open(dir string) (*Lock, error) {
 	const op errors.Op = "stationlock.Open"
-	path := filepath.Join(dir, FileName)
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	path := strings.TrimSuffix(dir, string(os.PathSeparator)) + string(os.PathSeparator) + FileName
+	dfd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		if reason := refusedOpen(path, err); reason != "" {
+		return nil, errors.New(op).WithErr(err).WithMsgf("opening the folder %s", dir)
+	}
+	defer func() { _ = syscall.Close(dfd) }()
+	var folder syscall.Stat_t
+	if err := syscall.Fstat(dfd, &folder); err != nil {
+		return nil, errors.New(op).WithErr(err).WithMsgf("reading the folder %s", dir)
+	}
+	fd, err := syscall.Openat(dfd, FileName, syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		if reason := refusedOpen(dfd, err); reason != "" {
 			return nil, &UnsafeError{Path: path, Reason: reason}
 		}
 		return nil, errors.New(op).WithErr(err).WithMsgf("opening the lock file %s", path)
 	}
+	f := os.NewFile(uintptr(fd), path)
 	fi, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
@@ -95,31 +111,40 @@ func Open(dir string) (*Lock, error) {
 		_ = f.Close()
 		return nil, &UnsafeError{Path: path, Reason: reason}
 	}
-	id, err := os.Stat(dir)
-	if err != nil {
-		_ = f.Close()
-		return nil, errors.New(op).WithErr(err).WithMsgf("reading the folder %s", dir)
-	}
-	return &Lock{dir: dir, path: path, f: f, id: id}, nil
+	return &Lock{dir: dir, path: path, f: f, dev: uint64(folder.Dev), ino: folder.Ino}, nil //nolint:unconvert // Dev is not uint64 on every architecture
 }
 
-// refusedOpen names what is wrong with an existing lock file that could not be opened, or
-// returns "" when the failure is not the file's: nothing is there (the folder is missing or
-// cannot be written), or the error is another kind.
-func refusedOpen(path string, openErr error) string {
-	fi, err := os.Lstat(path)
-	if err != nil {
+// refusedOpen names what is wrong with an existing lock file that could not be opened in the
+// folder dfd, or returns "" when the failure is not the file's: nothing is there (the folder
+// cannot be written), or the error is another kind. With O_NOFOLLOW on a single name, ELOOP
+// means the name is a symbolic link (open(2)). For a permission error it looks again, read-only
+// and without following or blocking, to tell a file that is there from one that could not be
+// created; the standard library has no fstatat.
+func refusedOpen(dfd int, openErr error) string {
+	switch {
+	case stderr.Is(openErr, syscall.ELOOP):
+		return "it is a symbolic link"
+	case stderr.Is(openErr, syscall.EISDIR), stderr.Is(openErr, syscall.ENXIO):
+		return "it is not a regular file"
+	case !stderr.Is(openErr, syscall.EACCES) && !stderr.Is(openErr, syscall.EPERM):
 		return ""
 	}
+	cannotWrite := fmt.Sprintf("it cannot be opened for writing (%v)", openErr)
+	fd, err := syscall.Openat(dfd, FileName, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	switch {
-	case fi.Mode()&os.ModeSymlink != 0:
+	case stderr.Is(err, syscall.ENOENT):
+		return ""
+	case stderr.Is(err, syscall.ELOOP):
 		return "it is a symbolic link"
-	case !fi.Mode().IsRegular():
-		return "it is not a regular file"
-	case stderr.Is(openErr, syscall.EACCES) || stderr.Is(openErr, syscall.EPERM):
-		return fmt.Sprintf("it cannot be opened for writing (%v)", openErr)
+	case err != nil:
+		return cannotWrite // something is there that this user cannot open at all
 	}
-	return ""
+	defer func() { _ = syscall.Close(fd) }()
+	var st syscall.Stat_t
+	if syscall.Fstat(fd, &st) == nil && st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return "it is not a regular file"
+	}
+	return cannotWrite
 }
 
 // unsafeReason applies desktopid's checks to an opened lock file.
@@ -183,12 +208,12 @@ func (s *Set) Add(l *Lock) { s.locks = append(s.locks, l) }
 
 // Holds reports whether dir, by any path to it, is a folder the set holds.
 func (s *Set) Holds(dir string) bool {
-	fi, err := os.Stat(dir)
-	if err != nil {
+	var st syscall.Stat_t
+	if err := syscall.Stat(dir, &st); err != nil {
 		return false
 	}
 	for _, l := range s.locks {
-		if l.f != nil && os.SameFile(fi, l.id) {
+		if l.f != nil && l.dev == uint64(st.Dev) && l.ino == st.Ino { //nolint:unconvert // as in Open
 			return true
 		}
 	}

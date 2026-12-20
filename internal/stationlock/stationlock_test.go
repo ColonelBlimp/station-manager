@@ -222,10 +222,15 @@ func TestAcquire_AKilledHolderFreesTheFolder(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	line, _ := bufio.NewReader(out).ReadString('\n')
-	if strings.TrimSpace(line) != "held" {
+	// Killed and reaped however the test ends, or a failed assertion would leave it holding
+	// the lock for its whole sleep (codex review of 592e74ba, P3). Both calls are harmless
+	// after the kill below.
+	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+	})
+	line, _ := bufio.NewReader(out).ReadString('\n')
+	if strings.TrimSpace(line) != "held" {
 		t.Fatalf("the helper did not take the lock: %q", line)
 	}
 	_, err = Acquire(dir)
@@ -466,4 +471,38 @@ func TestSet_HoldsAFolderReachedByAnotherPath(t *testing.T) {
 		t.Fatal("the set still holds its folder after Release")
 	}
 	mustAcquire(t, dir)
+}
+
+// A path is the folder the filesystem reaches, not its lexical clean. With /a/link pointing at
+// /b/sub, "/a/link/.." is /b: the lock file must be made there, and /b held, or another process
+// could lock /b while this one believed it held it (codex review of 592e74ba, P1).
+func TestAcquire_LocksTheFolderAPathReachesThroughASymlinkAndDotDot(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	sub := filepath.Join(b, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(a, "link")
+	if err := os.Symlink(sub, link); err != nil {
+		t.Fatal(err)
+	}
+	via := link + string(os.PathSeparator) + ".." // not filepath.Join, which would clean it to a
+	var s Set
+	t.Cleanup(s.Release)
+	l, err := Acquire(via)
+	if err != nil {
+		t.Fatalf("Acquire(%s): %v", via, err)
+	}
+	s.Add(l)
+	if _, err := os.Lstat(filepath.Join(b, FileName)); err != nil {
+		t.Fatalf("no lock file in the folder the path reaches: %v", err)
+	}
+	if got := names(t, a); len(got) != 1 || got[0] != "link" {
+		t.Fatalf("the folder the path only names lexically holds %v, want only the link", got)
+	}
+	_, err = Acquire(b)
+	wantInUse(t, err, b)
+	if !s.Holds(b) || s.Holds(a) {
+		t.Fatalf("the set holds b=%v, a=%v; want b only", s.Holds(b), s.Holds(a))
+	}
 }
