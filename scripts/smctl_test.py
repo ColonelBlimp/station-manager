@@ -37,6 +37,7 @@ FAKE = textwrap.dedent(
       *" start "*|*" restart "*) cp "$d/after-state" "$d/state"; cp "$d/after-props" "$d/props" ;;
       *" show "*)
         [ -e "$d/show-fails" ] && exit 1
+        [ -e "$d/show-fails-once" ] && { rm -f "$d/show-fails-once"; exit 1; }
         if [[ "$args" == *" --value "* ]]; then
           for p in $*; do :; done
           grep "^ExecMainStartTimestampMonotonic=" "$d/props" | cut -d= -f2
@@ -75,13 +76,15 @@ class FailedStartReport(unittest.TestCase):
         with open(os.path.join(self.state, name), "w") as f:
             f.write(body)
 
-    def run_smctl(self, verb, before, after, show_fails=False):
+    def run_smctl(self, verb, before, after, show_fails=False, show_fails_once=False):
         self.write("state", "inactive\n")
         self.write("props", before)
         self.write("after-state", "failed\n")
         self.write("after-props", after)
         if show_fails:
             self.write("show-fails", "")
+        if show_fails_once:
+            self.write("show-fails-once", "")
         env = {"PATH": self.bin + ":/usr/bin:/bin", "HOME": self.base, "FAKE_SYSTEMD_DIR": self.state}
         r = subprocess.run(["bash", SMCTL, verb], env=env, capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout + r.stderr
@@ -119,6 +122,15 @@ class FailedStartReport(unittest.TestCase):
 
     def test_an_unreadable_status_keeps_the_generic_message(self):
         code, out = self.run_smctl("start", props(100, "success", 1, 0), props(200, "exit-code", 1, 4), show_fails=True)
+        self.assertEqual(code, 1)
+        self.assertReports(out, "crashed")
+        self.assertNotIn("station folder is in use", out)
+
+    def test_an_unreadable_first_mark_keeps_the_generic_message(self):
+        # The mark before the start cannot be read; the one after can, and shows an earlier
+        # run's refusal. Nothing proves this start ran a process (codex review of 79e5fcac).
+        code, out = self.run_smctl("start", props(100, "exit-code", 1, 4), props(100, "exit-code", 1, 4),
+                                   show_fails_once=True)
         self.assertEqual(code, 1)
         self.assertReports(out, "crashed")
         self.assertNotIn("station folder is in use", out)

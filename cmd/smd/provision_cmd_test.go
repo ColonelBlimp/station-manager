@@ -21,6 +21,7 @@ import (
 	"github.com/ColonelBlimp/station-manager/internal/enums/upload/action"
 	"github.com/ColonelBlimp/station-manager/internal/forwarding"
 	"github.com/ColonelBlimp/station-manager/internal/forwarding/smcloud"
+	"github.com/ColonelBlimp/station-manager/internal/stationlock"
 	"github.com/ColonelBlimp/station-manager/internal/types"
 )
 
@@ -276,7 +277,21 @@ func newPRBed(t *testing.T, url string, mut func(*config.Config)) *prBed {
 	if _, err := config.WriteJSON(b.cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}
+	writeLockFiles(t, b.etc, b.data)
 	return b
+}
+
+// writeLockFiles gives each folder the lock file a station that has run before holds (W-0033
+// slice 1): a real provision or restore locks it and leaves it as it is, so a bed's "nothing
+// changed" stays strict, and a folder a case makes 0500 is still locked before the failure the
+// case is about. A first use, which creates the file, is stationlock_offline_linux_test.go's.
+func writeLockFiles(t *testing.T, dirs ...string) {
+	t.Helper()
+	for _, d := range dirs {
+		if err := os.WriteFile(filepath.Join(d, stationlock.FileName), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // tree records every file and directory under root by mode and content.

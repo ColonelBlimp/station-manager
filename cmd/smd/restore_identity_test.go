@@ -197,6 +197,7 @@ func newRIBed(t *testing.T, url, active string) *riBed {
 		c.Forwarders = []types.ForwarderConfig{{Name: "smcloud", Type: smcloud.Type, Credentials: creds}}
 	})
 	b.cfgPath = filepath.Join(b.tmp, "config.json")
+	writeLockFiles(t, b.tmp)
 	cfg, err := config.Load(b.cfgPath)
 	if err != nil {
 		t.Fatal(err)
@@ -749,6 +750,7 @@ func TestRestoreIdentity_RI11_NoArchiveIdentityYet(t *testing.T) {
 		creds, _ := json.Marshal(map[string]string{"url": cloud.srv.URL, "token": riToken})
 		c.Forwarders = []types.ForwarderConfig{{Name: "smcloud", Type: smcloud.Type, Credentials: creds}}
 	})
+	writeLockFiles(t, tmp)
 	before := treeState(t, tmp)
 	err := riRestore(t, "--config", filepath.Join(tmp, "config.json"))
 	if err == nil || !strings.Contains(err.Error(), "--cloud-logbook") {

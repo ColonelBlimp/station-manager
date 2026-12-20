@@ -49,9 +49,16 @@ func TestDaemonLockHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "helper args:", err)
 		os.Exit(99)
 	}
-	if os.Getenv("SMD_LOCK_HELPER_MODE") == "seam" {
+	switch os.Getenv("SMD_LOCK_HELPER_MODE") {
+	case "seam":
 		afterStationLocked = func() {
 			fmt.Println(lockedMarker)
+			os.Exit(0)
+		}
+	case "hold": // holds its folders until a line on stdin, then exits
+		afterStationLocked = func() {
+			fmt.Println(lockedMarker)
+			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 			os.Exit(0)
 		}
 	}
@@ -60,6 +67,21 @@ func TestDaemonLockHelper(t *testing.T) {
 		stdin := bufio.NewReader(os.Stdin)
 		stationLockHook = func(string) {
 			if calls++; calls == n {
+				fmt.Println("paused")
+				_, _ = stdin.ReadString('\n')
+			}
+		}
+	}
+	pauseAt := map[string]string{
+		"walked": os.Getenv("SMD_LOCK_HELPER_SPELLING_PAUSE"),
+		"failed": os.Getenv("SMD_LOCK_HELPER_STAT_PAUSE"),
+	}
+	if pauseAt["walked"] != "" || pauseAt["failed"] != "" {
+		paused := false
+		stdin := bufio.NewReader(os.Stdin)
+		spellingHook = func(stage, p string) {
+			if at := pauseAt[stage]; at != "" && p == at && !paused {
+				paused = true
 				fmt.Println("paused")
 				_, _ = stdin.ReadString('\n')
 			}
@@ -85,11 +107,31 @@ type lockHelper struct {
 // SM_WORKING_DIR. pause > 0 pauses it before its pause-th lock call.
 func startLockHelper(t *testing.T, workDir string, full bool, pause int, args ...string) *lockHelper {
 	t.Helper()
-	raw, _ := json.Marshal(args)
 	mode := "seam"
 	if full {
 		mode = "full"
 	}
+	return startHelperIn(t, workDir, mode, pause, args...)
+}
+
+// startHelperIn starts `smd args…` in the named mode: seam, full or hold.
+func startHelperIn(t *testing.T, workDir, mode string, pause int, args ...string) *lockHelper {
+	t.Helper()
+	return startHelperAt(t, workDir, mode, pause, t.TempDir(), "", args...)
+}
+
+// startHelperAt is startHelperIn run in the folder cwd, with PWD set to pwd when it is not empty.
+func startHelperAt(t *testing.T, workDir, mode string, pause int, cwd, pwd string, args ...string) *lockHelper {
+	t.Helper()
+	return startHelperEnv(t, workDir, mode, pause, cwd, pwd, nil, args...)
+}
+
+// startHelperEnv is startHelperAt with more environment: SMD_LOCK_HELPER_SPELLING_PAUSE=p pauses
+// it the first time it has walked the spelling p, whatever folders it walked before, and
+// SMD_LOCK_HELPER_STAT_PAUSE=p the first time a lookup of p found nothing.
+func startHelperEnv(t *testing.T, workDir, mode string, pause int, cwd, pwd string, env []string, args ...string) *lockHelper {
+	t.Helper()
+	raw, _ := json.Marshal(args)
 	h := &lockHelper{stderr: &strings.Builder{}}
 	h.cmd = exec.Command(os.Args[0], "-test.run=^TestDaemonLockHelper$", "-test.count=1")
 	h.cmd.Env = []string{
@@ -100,7 +142,11 @@ func startLockHelper(t *testing.T, workDir string, full bool, pause int, args ..
 		"SMD_LOCK_HELPER_MODE=" + mode,
 		"SMD_LOCK_HELPER_PAUSE=" + strconv.Itoa(pause),
 	}
-	h.cmd.Dir = t.TempDir()
+	if pwd != "" {
+		h.cmd.Env = append(h.cmd.Env, "PWD="+pwd)
+	}
+	h.cmd.Env = append(h.cmd.Env, env...)
+	h.cmd.Dir = cwd
 	h.cmd.Stderr = h.stderr
 	var err error
 	if h.stdin, err = h.cmd.StdinPipe(); err != nil {
@@ -230,8 +276,10 @@ func wantOnlyANewLockFile(t *testing.T, what, root string, before, after map[str
 	wantSameTree(t, what, before, rest)
 }
 
-func inUseWords(folder string) string {
-	return "smd: station folder " + folder + " is in use. Wait for the other command to finish, or stop the daemon (smctl stop for the service), then retry. No station data changed.\n"
+func inUseWords(folder string) string { return commandInUseWords("smd", folder) }
+
+func commandInUseWords(command, folder string) string {
+	return command + ": station folder " + folder + " is in use. Wait for the other command to finish, or stop the daemon (smctl stop for the service), then retry. No station data changed.\n"
 }
 
 func writeFile(t *testing.T, path, body string) {
@@ -508,13 +556,18 @@ func TestDaemonLock_HeldForTheWholeRunAndFreedAtExit(t *testing.T) {
 	if _, err := stationlock.Acquire(wd); !stderr.As(err, &inUse) {
 		t.Fatalf("the running daemon does not hold its folder: %v", err)
 	}
+	// A listener open does not prove the daemon's signal handler is installed yet (run
+	// registers it after startGenerations), so SIGTERM may end the process by its default
+	// action instead of a clean shutdown (codex review of 79e5fcac, P3). Either is an exit,
+	// and the claim here is that exit frees the lock.
 	if err := h.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	_ = h.stdin.Close()
 	h.wait(t)
-	if h.code != 0 {
-		t.Fatalf("the daemon exited %d after SIGTERM; stderr %q", h.code, h.stderr.String())
+	ws, _ := h.cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if h.code != 0 && !(ws.Signaled() && ws.Signal() == syscall.SIGTERM) {
+		t.Fatalf("the daemon ended with exit %d (%v) after SIGTERM; stderr %q", h.code, ws, h.stderr.String())
 	}
 	hold(t, wd)
 }
@@ -542,6 +595,288 @@ func TestExitFor(t *testing.T) {
 			if code, msg := exitFor(c.command, c.err); code != c.code || msg != c.msg {
 				t.Fatalf("exitFor: %d %q; want %d %q", code, msg, c.code, c.msg)
 			}
+		})
+	}
+}
+
+const ambiguousWords = "give an unambiguous absolute path"
+
+// wantAmbiguous checks a refusal of a path that names more than one folder (W-0033 criterion 1,
+// amended 2026-12-20): the generic exit code, the path named, the words asking for an
+// unambiguous absolute path, and no daemon.
+func wantAmbiguous(t *testing.T, code int, stdout, errText, path string) {
+	t.Helper()
+	if code != ExitError || !strings.Contains(errText, path) || !strings.Contains(errText, ambiguousWords) || strings.Contains(stdout, lockedMarker) {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want %d naming %s and asking for an unambiguous absolute path", code, stdout, errText, ExitError, path)
+	}
+}
+
+// A path with ".." after a symbolic link names two folders: the one the kernel reaches, and the
+// lexical clean filepath.Join gives. It is refused, by --config before anything is locked and
+// by data_dir before the data folder is touched (W-0033 criterion 1, amended 2026-12-20; the
+// case first found in the codex review of 79e5fcac).
+func TestDaemonLock_ADotDotAfterASymlinkIsRefused(t *testing.T) {
+	// layout: a/link -> b/sub; "a/link/.." is b to the kernel and a lexically.
+	layout := func(t *testing.T) (a, b, via string) {
+		a, b = t.TempDir(), t.TempDir()
+		if err := os.Mkdir(filepath.Join(b, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(b, "sub"), filepath.Join(a, "link")); err != nil {
+			t.Fatal(err)
+		}
+		return a, b, filepath.Join(a, "link") + string(os.PathSeparator) + ".."
+	}
+	t.Run("--config", func(t *testing.T) {
+		a, b, via := layout(t)
+		writeFile(t, filepath.Join(b, "config.json"), `{"data_dir": "`+t.TempDir()+`"}`)
+		aBefore, bBefore := tree(t, a), tree(t, b)
+		code, stdout, errText := runLock(t, t.TempDir(), "--config", via+string(os.PathSeparator)+"config.json")
+		wantAmbiguous(t, code, stdout, errText, via)
+		wantSameTree(t, "the lexical folder", aBefore, tree(t, a))
+		wantSameTree(t, "the folder the kernel reaches", bBefore, tree(t, b))
+	})
+	t.Run("data_dir", func(t *testing.T) {
+		a, b, via := layout(t)
+		cfgPath := filepath.Join(t.TempDir(), "config.json")
+		writeFile(t, cfgPath, `{"data_dir": "`+via+`"}`)
+		aBefore, bBefore := tree(t, a), tree(t, b)
+		code, stdout, errText := runLock(t, t.TempDir(), "--config", cfgPath)
+		wantAmbiguous(t, code, stdout, errText, via)
+		wantSameTree(t, "the lexical folder", aBefore, tree(t, a))
+		wantSameTree(t, "the folder the kernel reaches", bBefore, tree(t, b))
+	})
+}
+
+// A data_dir whose spellings do not name one folder is refused before the data folder is
+// touched, held or not (W-0033 criterion 1, amended 2026-12-20). The cases are the ones the
+// reviews found: "B/missing/.." (codex-381, P2); "C/link/../missing/.." with C/link -> B/sub,
+// whose missing part MkdirAll would make inside B (codex-382, P2); "C/absent/../link/../missing/.."
+// (codex-383); a missing part followed by ".." where nothing exists yet; and a spelling that is
+// a file where another is a folder (codex-381, P3). A plain file is refused as not a folder,
+// also when its path ends "/" or "/." (codex-385, P3). Each folder involved is left as it was.
+func TestDaemonLock_ADataFolderPathThatNamesMoreThanOneFolderIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		arrange func(t *testing.T) (dataDir string, watched []string)
+	}{
+		{"a missing part then .., the rest held", func(t *testing.T) (string, []string) {
+			b := t.TempDir()
+			hold(t, b)
+			return filepath.Join(b, "missing") + "/..", []string{b}
+		}},
+		{"a missing part reached through a link into a held folder", func(t *testing.T) (string, []string) {
+			b, c := t.TempDir(), t.TempDir()
+			if err := os.Mkdir(filepath.Join(b, "sub"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(b, "sub"), filepath.Join(c, "link")); err != nil {
+				t.Fatal(err)
+			}
+			hold(t, b)
+			return filepath.Join(c, "link") + "/../missing/..", []string{b, c}
+		}},
+		{"a missing part before a link", func(t *testing.T) (string, []string) {
+			b, c := t.TempDir(), t.TempDir()
+			if err := os.Mkdir(filepath.Join(b, "sub"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(b, "sub"), filepath.Join(c, "link")); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(c, "absent") + "/../link/../missing/..", []string{b, c}
+		}},
+		{"nothing there yet, a missing part then ..", func(t *testing.T) (string, []string) {
+			w := t.TempDir()
+			return filepath.Join(w, "new") + "/../x", []string{w}
+		}},
+		{"a spelling that is a file", func(t *testing.T) (string, []string) {
+			x, y := t.TempDir(), t.TempDir()
+			for _, d := range []string{"sub", "sub2"} {
+				if err := os.Mkdir(filepath.Join(y, d), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(filepath.Join(y, "sub"), filepath.Join(x, "link")); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(x, "sub2"), "a file, not a folder")
+			return filepath.Join(x, "link") + "/../sub2", []string{x, y}
+		}},
+		{"a plain file", func(t *testing.T) (string, []string) {
+			x := t.TempDir()
+			writeFile(t, filepath.Join(x, "data"), "a file, not a folder")
+			return filepath.Join(x, "data"), []string{x}
+		}},
+		{"a plain file, with a trailing slash", func(t *testing.T) (string, []string) {
+			x := t.TempDir()
+			writeFile(t, filepath.Join(x, "data"), "a file, not a folder")
+			return filepath.Join(x, "data") + "/", []string{x}
+		}},
+		{"a plain file, ending /.", func(t *testing.T) (string, []string) {
+			x := t.TempDir()
+			writeFile(t, filepath.Join(x, "data"), "a file, not a folder")
+			return filepath.Join(x, "data") + "/.", []string{x}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dataDir, watched := c.arrange(t)
+			cfgPath := filepath.Join(t.TempDir(), "config.json")
+			writeFile(t, cfgPath, `{"data_dir": "`+dataDir+`"}`)
+			var before []map[string]string
+			for _, d := range watched {
+				before = append(before, tree(t, d))
+			}
+			code, stdout, errText := runLock(t, t.TempDir(), "--config", cfgPath)
+			if strings.HasPrefix(c.name, "a plain file") {
+				if code != ExitError || !strings.Contains(errText, "is not a folder") || strings.Contains(errText, ambiguousWords) || strings.Contains(stdout, lockedMarker) {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want %d, not a folder", code, stdout, errText, ExitError)
+				}
+			} else {
+				wantAmbiguous(t, code, stdout, errText, dataDir)
+			}
+			for i, d := range watched {
+				wantSameTree(t, d, before[i], tree(t, d))
+			}
+		})
+	}
+}
+
+// A missing relative data folder is made and locked, and nothing else is (codex-383, P2): with
+// data_dir "data" and the working folder W holding an unrelated W/ata, the first run makes and
+// locks W/data whether ata is held or free, and leaves ata alone; with data_dir "d", W itself is
+// neither locked nor refused.
+func TestDaemonLock_AMissingRelativeDataFolderLocksOnlyItself(t *testing.T) {
+	for _, c := range []struct {
+		name, dataDir, other string // other: the unrelated folder, "" for W itself
+		held                 bool
+	}{
+		{"./data", "./data", "ata", false},
+		{"data, ata held", "data", "ata", true},
+		{"data, ata free", "data", "ata", false},
+		{"d, W held", "d", "", true},
+		{"d, W free", "d", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfgDir, w := t.TempDir(), t.TempDir()
+			cfgPath := filepath.Join(cfgDir, "config.json")
+			writeFile(t, cfgPath, `{"data_dir": "`+c.dataDir+`"}`)
+			other := filepath.Join(w, c.other)
+			if c.other != "" {
+				if err := os.Mkdir(other, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.held {
+				hold(t, other)
+			}
+			before := tree(t, other)
+			h := startHelperAt(t, t.TempDir(), "seam", 0, w, "", "--config", cfgPath)
+			_ = h.stdin.Close()
+			h.wait(t)
+			if h.code != 0 || !strings.Contains(h.out(), lockedMarker) {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want the daemon to hold its new data folder", h.code, h.out(), h.stderr.String())
+			}
+			if _, err := os.Lstat(filepath.Join(w, c.dataDir, stationlock.FileName)); err != nil {
+				t.Fatalf("no lock file in the new data folder: %v", err)
+			}
+			after := tree(t, other)
+			if c.other == "" { // W gained the data folder itself, and nothing else
+				for k := range after {
+					if k == c.dataDir || strings.HasPrefix(k, c.dataDir+string(os.PathSeparator)) {
+						delete(after, k)
+					}
+				}
+			}
+			wantSameTree(t, "the unrelated folder", before, after)
+		})
+	}
+}
+
+// A data folder another start makes while this one reads its path's spellings is in use, not
+// ambiguous (codex-384, P2): A pauses after walking its first spelling, which it found missing;
+// B, with its own config folder, makes the folder and holds it; A resumes and must refuse with
+// exit 4 and the exact in-use words. Cases: an absolute path, whose spellings are one string; a
+// relative path ("data", and W/data); and one whose missing parts are being made part-way when A
+// resumes (only W/x of x/y/z), after which A makes the rest and holds it.
+func TestDaemonLock_AFolderMadeWhileItsPathIsReadIsInUseNotAmbiguous(t *testing.T) {
+	// A pauses after walking data_dir as written, its first spelling, not at the config folder,
+	// whose spellings it walks first.
+	startA := func(t *testing.T, w, dataDir string) *lockHelper {
+		t.Helper()
+		cfgA := filepath.Join(t.TempDir(), "config.json")
+		writeFile(t, cfgA, `{"data_dir": "`+dataDir+`"}`)
+		a := startHelperEnv(t, t.TempDir(), "seam", 0, w, "", []string{"SMD_LOCK_HELPER_SPELLING_PAUSE=" + dataDir}, "--config", cfgA)
+		a.waitPaused(t)
+		return a
+	}
+	for _, c := range []struct{ name, dataDir string }{
+		{"an absolute path", ""},
+		{"a relative path", "data"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := t.TempDir()
+			target := filepath.Join(w, "data")
+			dataDir := c.dataDir
+			if dataDir == "" {
+				dataDir = target
+			}
+			a := startA(t, w, dataDir)
+			cfgB := filepath.Join(t.TempDir(), "config.json")
+			writeFile(t, cfgB, `{"data_dir": "`+target+`"}`)
+			b := startHelperIn(t, t.TempDir(), "hold", 0, "--config", cfgB)
+			if line, _ := b.stdout.ReadString('\n'); !strings.Contains(line, lockedMarker) {
+				t.Fatalf("B did not hold the folder: %q, stderr %q", line, b.stderr.String())
+			}
+			a.resume()
+			a.wait(t)
+			b.resume()
+			b.wait(t)
+			wantRefusedInUse(t, a.code, a.out(), a.stderr.String(), "smd", dataDir)
+		})
+	}
+	t.Run("made part-way", func(t *testing.T) {
+		w := t.TempDir()
+		a := startA(t, w, "x/y/z")
+		if err := os.Mkdir(filepath.Join(w, "x"), 0o755); err != nil { // as a concurrent MkdirAll would
+			t.Fatal(err)
+		}
+		a.resume()
+		a.wait(t)
+		if a.code != 0 || !strings.Contains(a.out(), lockedMarker) {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want A to make and hold x/y/z", a.code, a.out(), a.stderr.String())
+		}
+		if _, err := os.Lstat(filepath.Join(w, "x", "y", "z", stationlock.FileName)); err != nil {
+			t.Fatalf("no lock file in x/y/z: %v", err)
+		}
+	})
+}
+
+// A data folder another start makes between this one's failed lookup of "D/" (or "D/.") and its
+// lookup of D, the same path without that ending, is in use, not ambiguous (codex-385, P2): A
+// pauses just after its lookup of the path as written finds nothing; B makes D and holds it; A
+// resumes and must refuse with exit 4 and the exact in-use words.
+func TestDaemonLock_AFolderMadeBetweenLookupsOfOneSpellingIsInUse(t *testing.T) {
+	for _, ending := range []string{"/", "/."} {
+		t.Run(ending, func(t *testing.T) {
+			w := t.TempDir()
+			target := filepath.Join(w, "data")
+			dataDir := target + ending
+			cfgA := filepath.Join(t.TempDir(), "config.json")
+			writeFile(t, cfgA, `{"data_dir": "`+dataDir+`"}`)
+			a := startHelperEnv(t, t.TempDir(), "seam", 0, w, "", []string{"SMD_LOCK_HELPER_STAT_PAUSE=" + dataDir}, "--config", cfgA)
+			a.waitPaused(t)
+			cfgB := filepath.Join(t.TempDir(), "config.json")
+			writeFile(t, cfgB, `{"data_dir": "`+target+`"}`)
+			b := startHelperIn(t, t.TempDir(), "hold", 0, "--config", cfgB)
+			if line, _ := b.stdout.ReadString('\n'); !strings.Contains(line, lockedMarker) {
+				t.Fatalf("B did not hold the folder: %q, stderr %q", line, b.stderr.String())
+			}
+			a.resume()
+			a.wait(t)
+			b.resume()
+			b.wait(t)
+			wantRefusedInUse(t, a.code, a.out(), a.stderr.String(), "smd", dataDir)
 		})
 	}
 }

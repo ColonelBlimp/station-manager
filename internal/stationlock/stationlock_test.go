@@ -349,6 +349,58 @@ func TestAcquire_NoLockFileAndAFolderTheUserCannotWrite(t *testing.T) {
 	}
 }
 
+// A folder its owner can write and search but not read (0300) is still locked: the folder is
+// opened only as a place (O_PATH), which needs no permission on it (codex review of bf08ee4c,
+// P2). Both first use and a leftover file.
+func TestAcquire_AFolderTheUserCannotReadIsLocked(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	for _, run := range []string{"first use", "a leftover file"} {
+		l, err := Acquire(dir)
+		if err != nil {
+			t.Fatalf("%s: Acquire in a 0300 folder: %v", run, err)
+		}
+		_, err = Acquire(dir)
+		wantInUse(t, err, dir)
+		var held Set
+		held.Add(l)
+		if !held.Holds(dir) {
+			t.Fatalf("%s: the set does not hold the folder it locked", run)
+		}
+		l.Release()
+	}
+	fi, err := os.Lstat(filepath.Join(dir, FileName))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the lock file: %v, %v; want 0600", fi, err)
+	}
+}
+
+// A folder its owner cannot search (0600): no name in it can be looked up, so whether a lock
+// file is there cannot be known, and the failure is generic, not an unsafe lock file, which the
+// unit would not retry (codex-380, P2). Empty, and with a valid lock file in it.
+func TestAcquire_AFolderTheUserCannotSearchIsAGenericFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches a 0600 folder")
+	}
+	for _, withFile := range []bool{false, true} {
+		dir := t.TempDir()
+		if withFile {
+			if err := os.WriteFile(filepath.Join(dir, FileName), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chmod(dir, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Acquire(dir)
+		_ = os.Chmod(dir, 0o700)
+		wantGeneric(t, err)
+	}
+}
+
 func TestAcquire_AnAbsentFolderIsNotCreated(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "absent")
 	_, err := Acquire(dir)

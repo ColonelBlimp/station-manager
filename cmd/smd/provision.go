@@ -49,6 +49,8 @@ func runProvision(args []string) error {
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(os.Stderr, "usage: smd provision --archive UUID [--default-logbook UUID] [--dry-run] [--config PATH]")
 		_, _ = fmt.Fprintln(os.Stderr, "       smd provision --list [--config PATH]")
+		_, _ = fmt.Fprintln(os.Stderr, "A real run refuses while the station is in use: stop the daemon first (smctl stop).")
+		_, _ = fmt.Fprintln(os.Stderr, "--list and --dry-run take no lock and run beside the daemon.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -69,14 +71,11 @@ func runProvision(args []string) error {
 		return errors.New(op).WithMsg("--default-logbook must be a UUIDv7")
 	}
 
-	path, err := provisionConfigPath(*configPath)
+	cfg, path, release, err := provisionConfig(op, *configPath, !*list && !*dryRun)
 	if err != nil {
-		return errors.New(op).WithErr(err)
+		return err
 	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		return errors.New(op).WithErr(err).WithMsgf("load %s", path)
-	}
+	defer release()
 	account, ok := smcloudAccount(cfg) // enabled or not: provisioning only reads the cloud
 	if !ok {
 		return errors.New(op).WithMsg("no SM Cloud station account in config.json — add one (url + token) before provisioning")
@@ -192,6 +191,29 @@ func provisionServices(cfgSvc *config.Service) (*logging.Service, *qsoservice.Se
 		return nil, nil, nil, errors.New("").WithErr(err).WithMsg("resolve qso service")
 	}
 	return logger, qsoSvc, closeAll, nil
+}
+
+// provisionConfig reads config.json. A real run holds the station first and
+// reads it under the lock (holdOffline; W-0033 slice 1); --list and --dry-run
+// take no lock and run beside the daemon (criterion 4). release frees what was
+// held.
+func provisionConfig(op errors.Op, configPath string, real bool) (config.Config, string, func(), error) {
+	if real {
+		cfg, path, held, err := holdOffline("provision", configPath)
+		if err != nil {
+			return config.Config{}, "", nil, err
+		}
+		return cfg, path, held.Release, nil
+	}
+	path, err := provisionConfigPath(configPath)
+	if err != nil {
+		return config.Config{}, "", nil, errors.New(op).WithErr(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		return config.Config{}, "", nil, errors.New(op).WithErr(err).WithMsgf("load %s", path)
+	}
+	return cfg, path, func() {}, nil
 }
 
 // provisionConfigPath is --config, else config.json in the resolved working

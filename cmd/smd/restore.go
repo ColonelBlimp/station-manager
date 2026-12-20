@@ -73,6 +73,7 @@ func runRestore(args []string) error {
 	fs.BoolVar(&dryRun, "dry-run", false, "fetch the export and report what would be restored — no DB writes")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(os.Stderr, "usage: smd restore [flags]")
+		_, _ = fmt.Fprintln(os.Stderr, "Refuses while the station is in use, --dry-run included: stop the daemon first (smctl stop).")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -84,11 +85,14 @@ func runRestore(args []string) error {
 			"logbook, pass --cloud-logbook NAME, where NAME is the cloud logbook's name (as the SM Cloud server lists it), not a binding's name")
 	}
 
-	// ---- Config, the SM Cloud station account and the target, read-only.
-	cfg, _, err := loadConfig(configPath)
+	// ---- Hold the station, --dry-run included, then read config.json, which is
+	// never seeded here (W-0033 slice 1). Then the SM Cloud station account and
+	// the target, read-only.
+	cfg, _, held, err := holdOffline("restore", configPath)
 	if err != nil {
 		return err
 	}
+	defer held.Release()
 	cfgSvc := config.New(cfg)
 	account, ok := smcloudAccount(cfg) // enabled or not: restoring only reads
 	if !ok {

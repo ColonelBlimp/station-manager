@@ -234,7 +234,7 @@
       "path": "cmd/smd/import.go",
       "function": "runImport",
       "direction": "maximum",
-      "value": 35
+      "value": 34
     },
     {
       "language": "go",
@@ -346,7 +346,7 @@
       "path": "cmd/smd/import.go",
       "function": "runImport",
       "direction": "minimum",
-      "value": 16
+      "value": 17
     },
     {
       "language": "go",

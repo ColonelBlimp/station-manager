@@ -67,7 +67,7 @@ configuration.
 | JSON key | Go shape | Ownership and purpose |
 |---|---|---|
 | `version` | `int` | Schema version; currently `7`. |
-| `data_dir` | `string` | Root for database, logs, caches, and other daemon state. |
+| `data_dir` | `string` | Root for database, logs, caches, and other daemon state. Its path must name one folder however it is read (as written, cleaned, or made absolute): one that a symbolic link followed by `..`, or a working folder's spelling, would split is refused at start, by the offline commands that take the station lock and by `smd config-check` (W-0033 criterion 1, amended 2026-12-20). Only the daemon creates a missing one, from a path without `..` in its missing part. |
 | `useragent` | `string` | Shared outbound HTTP User-Agent; first-run startup supplies `station-manager/<build-version>` when absent. |
 | `socket_path` | `string` | TCP address or Unix-socket path selected by `server.protocol`. A TCP address is `host:port` with a plain decimal port from 1024 to 65535 (§5). |
 | `server` | `ServerConfig` | Listener, HTTP limits/timeouts, embedded-SPA, profiling, and insecure-network acknowledgement. |

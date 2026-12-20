@@ -156,8 +156,9 @@ func removedSubcommand(name, why string) func([]string) error {
 }
 
 // dispatchSubcommand runs argv's subcommand, if it names one, and returns its
-// exit code: an error is printed as "smd: <error>" and exits ExitError.
-// handled is false when argv is the daemon's.
+// exit code: an error is printed as "smd: <error>" and exits ExitError, except a
+// station-lock refusal, which gets exitFor's own code and words, "smd import: …"
+// (W-0033 slice 1). handled is false when argv is the daemon's.
 func dispatchSubcommand(argv []string) (exit int, handled bool) {
 	if len(argv) < 2 {
 		return 0, false
@@ -167,6 +168,10 @@ func dispatchSubcommand(argv []string) (exit int, handled bool) {
 		return 0, false
 	}
 	if err := cmd(argv[2:]); err != nil {
+		if code, msg := exitFor("smd "+argv[1], err); code != ExitError {
+			_, _ = fmt.Fprintln(os.Stderr, msg)
+			return code, true
+		}
 		_, _ = fmt.Fprintf(os.Stderr, "smd: %v\n", err)
 		return ExitError, true
 	}

@@ -101,7 +101,8 @@ main_start_mark() {
 # lock_refusal echoes "in-use" or "unsafe" when THIS start's main process exited
 # with smd's lock-refusal code (W-0033 slice 1: 4, the station's folders are in
 # use; 5, a lock file that cannot be used), and nothing otherwise. It trusts the
-# status only when a new main process ran (the mark moved), Result is
+# status only when both marks were read and a new main process ran (the mark
+# moved; an unreadable first mark proves nothing, codex review of 79e5fcac), Result is
 # "exit-code" and ExecMainCode is 1 (CLD_EXITED): a signal with the same number,
 # a stale status or one that cannot be read keeps the generic message.
 lock_refusal() {
@@ -115,7 +116,7 @@ lock_refusal() {
         esac
     done < <(systemctl --user show "$UNIT" -p ExecMainStartTimestampMonotonic \
         -p Result -p ExecMainCode -p ExecMainStatus 2>/dev/null || true)
-    if [ -z "$mark" ] || [ "$mark" = 0 ] || [ "$mark" = "$before" ] ||
+    if [ -z "$before" ] || [ -z "$mark" ] || [ "$mark" = 0 ] || [ "$mark" = "$before" ] ||
         [ "$result" != exit-code ] || [ "$code" != 1 ]; then
         return 0
     fi

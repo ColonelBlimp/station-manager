@@ -64,6 +64,8 @@ func runImport(args []string) error {
 	fs.StringVar(&forwardFwds, "forward", "", "comma-separated forwarder name(s) to QUEUE the imported QSOs for upload to (e.g. \"qrz\"). DEFAULT IS NONE: import uploads nothing unless you name a forwarder here. Use only when you actually want the imported log pushed to that service.")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(os.Stderr, "usage: smd import [flags] <file.adi>")
+		_, _ = fmt.Fprintln(os.Stderr, "A real import refuses while the station is in use: stop the daemon first (smctl stop).")
+		_, _ = fmt.Fprintln(os.Stderr, "--dry-run only parses the file, takes no lock and runs beside the daemon.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -75,34 +77,29 @@ func runImport(args []string) error {
 	}
 	adifPath := fs.Arg(0)
 
-	// ---- Load + validate the ADIF file before touching anything else.
-	// Parser is liberal; a broken file might still parse to zero records
-	// but that's the loud failure we want here, not silently importing
-	// nothing.
-	raw, err := os.ReadFile(adifPath)
-	if err != nil {
-		return errors.New(op).WithErr(err).WithMsgf("read %s", adifPath)
-	}
-	parsed, err := adif.Parse(raw)
-	if err != nil {
-		return errors.New(op).WithErr(err).WithMsg("parse ADIF")
-	}
-	if len(parsed.Records) == 0 {
-		return errors.New(op).WithMsgf("%s contains no records", adifPath)
-	}
-
 	// Dry-run is a file-sanity mode: confirm the ADIF parses, count
 	// records, exit. No DB touches, no logbook checks, no config
-	// validation. Useful before the install-day import to verify the
-	// QRZ export downloaded cleanly.
+	// validation, and no station lock, so it runs beside the daemon
+	// (W-0033 criterion 4). Useful before the install-day import to
+	// verify the QRZ export downloaded cleanly.
 	if dryRun {
+		parsed, err := readImportFile(op, adifPath)
+		if err != nil {
+			return err
+		}
 		_, _ = fmt.Fprintf(os.Stdout, "dry-run: %s parses to %d record(s); no DB writes\n",
 			adifPath, len(parsed.Records))
 		return nil
 	}
 
-	// ---- Load config (same precedence as the daemon path).
-	cfg, _, err := loadConfig(configPath)
+	// ---- Hold the station, then read config.json, which is never seeded
+	// here, all before the ADIF file is opened (W-0033 slice 1, question 10).
+	cfg, _, held, err := holdOffline("import", configPath)
+	if err != nil {
+		return err
+	}
+	defer held.Release()
+	parsed, err := readImportFile(op, adifPath)
 	if err != nil {
 		return err
 	}
@@ -332,4 +329,22 @@ func importForwardNames(raw string, routes []forwarding.BoundForwarder, logbookI
 		forwardTo = append(forwardTo, name)
 	}
 	return forwardTo, nil
+}
+
+// readImportFile reads and parses the ADIF file. The parser is liberal; a
+// broken file might still parse to zero records, but that is the loud failure
+// we want here, not silently importing nothing.
+func readImportFile(op errors.Op, adifPath string) (adif.Adif, error) {
+	raw, err := os.ReadFile(adifPath)
+	if err != nil {
+		return adif.Adif{}, errors.New(op).WithErr(err).WithMsgf("read %s", adifPath)
+	}
+	parsed, err := adif.Parse(raw)
+	if err != nil {
+		return adif.Adif{}, errors.New(op).WithErr(err).WithMsg("parse ADIF")
+	}
+	if len(parsed.Records) == 0 {
+		return adif.Adif{}, errors.New(op).WithMsgf("%s contains no records", adifPath)
+	}
+	return parsed, nil
 }

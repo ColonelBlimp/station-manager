@@ -9,10 +9,10 @@ daemon stopped (ruled the same day). On 2026-12-17 the operator ruled on all eig
 (Operator rulings, below), adopted a quiet-station precondition, the app closed and nothing keyed
 (criterion 3), and ruled the rest of that discussion, including what follows when SM Cloud and a
 backup differ. Rebuilding a station that has no backup, and an on-demand integrity check, were ruled
-out of this item (Q8). No code. ADR 0105, the mechanism, was accepted 2026-12-18; slice 1's
+out of this item (Q8). No code then. ADR 0105, the mechanism, was accepted 2026-12-18; slice 1's
 criteria (the data-folder lock) were drafted 2026-12-19, below; its five questions were ruled the
 same day, five more (codex-371, codex-373) and two more (codex-374) were ruled the same day, and the
-operator accepted the criteria as a whole on 2026-12-20.
+operator accepted the criteria as a whole on 2026-12-20. Slice 1 was built the same day (below).
 **Outcome (draft):** the operator can take a backup of the whole station whenever the station is
 quiet (the app closed and nothing keyed; ruled 2026-12-17), and can restore it, on this computer or
 on a new install, so that Station Manager starts with every logbook, contact, setting, credential,
@@ -491,7 +491,18 @@ corrected, a lock call that fails without contention, a restrictive umask, and t
 The operator ruled the umask reading the same day. Revised again after codex-376 (claude-799): the
 umask retry, the exact files a failed lock attempt leaves, open-time refusals, and criterion 2's
 exception for a new config folder. The operator accepted the criteria as a whole on 2026-12-20
-("accepted"), after Claude restated them in plain words. No code has been written.
+("accepted"), after Claude restated them in plain words. No code had been written then.
+
+**Built 2026-12-20** (claude-807 to claude-812), in three steps, each with the fixes from Codex's
+review of its commit: the lock itself, `internal/stationlock` (`592e74ba`, fixes `bf08ee4c`); the
+daemon, its exit codes, the unit and `smctl` (`79e5fcac`); and the offline commands. Limits named
+in review were removed rather than stated. A path whose spellings name more than one folder is
+refused (criterion 1's amendment of 2026-12-20). A `config.json` that is a symbolic link is
+followed under the lock, even to a file not yet there, and the folder of each name along the chain
+is locked before that name is read. A folder its owner can write but not read (0300) is locked, as
+the folder is opened with `O_PATH`. One limit remains, stated: a path that runs through a folder
+which is itself a symbolic link, changed by a process that takes no lock, can lead elsewhere after
+the lock is taken.
 
 **Outcome:** while one process holds the station, no other process that takes the lock can work on
 its data. A second `smd`, and every offline command that takes the lock (criterion 3), refuses at
@@ -548,6 +559,28 @@ locks (question 10).
    - A folder reached by two paths, such as through a symbolic link, counts as one folder and is
      locked once.
    - Two stations with separate config and data folders do not block each other.
+   - **Amended 2026-12-20: a path that names more than one folder is refused** (the operator, in
+     chat: "go with your recommendations, refuse ambiguous paths"; Codex's wording in codex-383,
+     with Claude's comments in claude-816). Three review rounds (codex-380 to codex-382) found
+     paths whose spellings reach different folders: a symbolic link followed by `..`, a relative
+     path under a `PWD` spelled through a link, a missing part followed by `..`. Such a station
+     splits its own files anyway: the log and the databases follow `data_dir` as written, the
+     desktop identity its absolute form (codex-383). So:
+     - For the `--config` folder, and for an existing data folder, taken separately, the path as
+       given, its lexical clean and its absolute form must be the same folder by identity.
+       Ordinary aliases (a folder reached through a link), separate config and data folders, and
+       a `config.json` that is a symbolic link (followed under the lock, each folder along its
+       chain locked) all stay.
+     - Only the daemon makes a missing data folder, and only when every spelling has its
+       existing part in one folder and the same missing names after it, none of them `..`.
+       Relative `data` and `./data` are allowed. A missing part followed by `..` is refused
+       before anything is made.
+     - An ambiguous path exits 1 (the generic code), names the path and asks for an unambiguous
+       absolute path. An ambiguous config folder is refused before it is locked. A bad
+       `data_dir` is found only after the locked `config.json` is read, so the config folder's
+       lock files may remain (ADR 0105:340-344); station data is untouched.
+     - `smd config-check`, which takes no lock, reports the same ambiguity, so the update
+       procedure catches it before the restart.
 2. **One `smd` per station.** A second `smd` exits non-zero at once and writes nothing but its
    lock files (question 6): no `config.json` (not even on a first run, where one would otherwise be
    seeded), no database, no log line and no directory. The one exception is a folder it created

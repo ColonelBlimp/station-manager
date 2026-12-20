@@ -24,6 +24,12 @@
 // locked and the folder recorded as held are always the same folder, however the path reaches
 // it: "a/link/.." is the folder the kernel reaches, not the lexical clean filepath.Join would
 // give (codex review of 592e74ba, P1).
+//
+// The folder is opened as a place only (O_PATH), so a folder its owner can write but not read
+// (0300) is still locked (codex review of bf08ee4c, P2). The package is Linux-only, like the
+// product (P3): syscall.Openat does not exist on macOS, where a cross-build of the tree already
+// failed before this package (go.bug.st/serial's enumerator, measured at 78c21bd4), and nothing
+// builds or ships for another system.
 package stationlock
 
 import (
@@ -79,13 +85,20 @@ func statOwner(fi os.FileInfo) (int, bool) {
 	return int(st.Uid), true
 }
 
+// oPath is Linux's O_PATH, which the syscall package does not define: 0x200000 on every Linux
+// port Go builds (golang.org/x/sys/unix, zerrors_linux_*.go; only sparc64, not a Go port,
+// differs). A folder opened with it is a place only: "Opening a file or directory with the
+// O_PATH flag requires no permissions on the object itself", and the descriptor serves fstat
+// (since Linux 3.6) and as openat's dirfd (open(2)).
+const oPath = 0x200000
+
 // Open opens dir's lock file, creating it owner-only if it is missing, and checks it. It does
 // not lock it, and it never creates dir: a folder that does not exist is a generic failure, as
 // is a missing lock file that cannot be created.
 func Open(dir string) (*Lock, error) {
 	const op errors.Op = "stationlock.Open"
 	path := strings.TrimSuffix(dir, string(os.PathSeparator)) + string(os.PathSeparator) + FileName
-	dfd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	dfd, err := syscall.Open(dir, oPath|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, errors.New(op).WithErr(err).WithMsgf("opening the folder %s", dir)
 	}
@@ -117,9 +130,12 @@ func Open(dir string) (*Lock, error) {
 // refusedOpen names what is wrong with an existing lock file that could not be opened in the
 // folder dfd, or returns "" when the failure is not the file's: nothing is there (the folder
 // cannot be written), or the error is another kind. With O_NOFOLLOW on a single name, ELOOP
-// means the name is a symbolic link (open(2)). For a permission error it looks again, read-only
-// and without following or blocking, to tell a file that is there from one that could not be
-// created; the standard library has no fstatat.
+// means the name is a symbolic link (open(2)). For a permission error it looks again, as a place
+// only and without following (O_PATH|O_NOFOLLOW), to tell a file that is there from one that
+// could not be created; the standard library has no fstatat. That look needs no permission on
+// the file, only search permission on the folder, so if it fails too, nothing shows a file is
+// there, and the failure stays generic: a folder its owner cannot search (0600) is not an unsafe
+// lock file (codex-380, P2).
 func refusedOpen(dfd int, openErr error) string {
 	switch {
 	case stderr.Is(openErr, syscall.ELOOP):
@@ -130,18 +146,18 @@ func refusedOpen(dfd int, openErr error) string {
 		return ""
 	}
 	cannotWrite := fmt.Sprintf("it cannot be opened for writing (%v)", openErr)
-	fd, err := syscall.Openat(dfd, FileName, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	switch {
-	case stderr.Is(err, syscall.ENOENT):
-		return ""
-	case stderr.Is(err, syscall.ELOOP):
-		return "it is a symbolic link"
-	case err != nil:
-		return cannotWrite // something is there that this user cannot open at all
+	fd, err := syscall.Openat(dfd, FileName, oPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "" // nothing there, or the name cannot be looked up
 	}
 	defer func() { _ = syscall.Close(fd) }()
 	var st syscall.Stat_t
-	if syscall.Fstat(fd, &st) == nil && st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+	switch {
+	case syscall.Fstat(fd, &st) != nil:
+		return ""
+	case st.Mode&syscall.S_IFMT == syscall.S_IFLNK:
+		return "it is a symbolic link"
+	case st.Mode&syscall.S_IFMT != syscall.S_IFREG:
 		return "it is not a regular file"
 	}
 	return cannotWrite

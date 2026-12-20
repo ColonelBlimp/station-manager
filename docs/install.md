@@ -134,6 +134,33 @@ neither: the unit stops in `failed` at once, and `smctl start` (or
 A daemon that dies, however it dies, frees the lock; there is nothing
 to clear by hand.
 
+**The offline commands take the same lock.** A real `smd import`,
+`smd restore` (with or without `--dry-run`) and a real `smd provision`
+take the same locks: the folder that holds `config.json` before they
+read it, then the data folder if `config.json` puts it elsewhere, all
+before a real import opens its ADIF file and before any of them contacts
+SM Cloud. They hold them until they exit. While the daemon or another of these holds the station,
+each refuses at once with the same words, `smd import:` (or
+`smd restore:`, `smd provision:`) in place of `smd:`, exits 4, and
+changes nothing but its lock files; and the daemon refuses to start
+while one of them runs. They never create `config.json` or a missing
+data folder: without `config.json` they refuse and name the missing
+file, and a `data_dir` that does not exist is refused and left absent.
+Only the daemon creates them. Four read-only modes take no lock and run
+beside the daemon: `smd config-check`, `smd import --dry-run`,
+`smd provision --list` and `smd provision --dry-run`.
+
+**A path must name one folder.** The daemon and the commands that take
+the lock refuse a `--config` or `data_dir` path that could be read as
+more than one folder: a symbolic link followed by `..`, say, or a
+relative path under a working folder reached through a link. They exit 1,
+name the path, ask for an unambiguous absolute path, and change no
+station data. `smd config-check` reports the same path; the other
+read-only modes do not check it. A folder reached through a symbolic
+link is fine, and so is a `config.json` that is itself a link. The
+daemon makes a missing data folder only when no `..` follows a missing
+part of its path: `data`, `./data` or an absolute path, say.
+
 ---
 
 ## 4. First-run setup (REQUIRED)
@@ -341,14 +368,15 @@ The importer is the same binary as the daemon — there's no separate
 package. `smctl import` handles the database hand-off for you: it stops
 the daemon (if running), runs the import, and restarts it only if it was
 running before. If you call the raw `smd import` instead, stop the daemon
-yourself first (`smctl stop`) so the two aren't racing on the same SQLite
-file. The import itself takes seconds.
+yourself first (`smctl stop`): while it runs, the import refuses (see
+"The offline commands take the same lock" above). The import itself
+takes seconds.
 
 Both `smd import` and `smd restore` open the daemon's ACTIVE archive — the
 file the catalogue in `config.json` names, the same rule the daemon uses —
 and print which archive they resolved (label, id, path). To target another
 catalogued archive, pass `--archive <uuid>`; the daemon must be stopped
-either way. The reference and evidence databases are station-global under
+either way, and each refuses while it runs. The reference and evidence databases are station-global under
 `<data_dir>/db` and are never created beside the QSO file.
 
 `smd restore` brings back the target logbook's own SM Cloud copy, found by
@@ -385,8 +413,9 @@ would move them between cloud logbooks. Restore such a logbook without
 `smd provision` re-creates an SM Cloud archive as a new archive on this
 station. The archive and each logbook keep their ids, and every QSO keeps its
 id, revision, modification time and deletion. Run it with the daemon stopped
-(`smctl stop`) and no other `smd` command running. Nothing prevents two
-writers, so this is the operator's responsibility.
+(`smctl stop`): a real run refuses while the daemon or another offline
+command holds the station. `--list` and `--dry-run` take no lock and run
+beside the daemon.
 
     smd provision --list
     smd provision --archive <uuid> --default-logbook <uuid> --dry-run
@@ -485,7 +514,8 @@ The data directory is set by the systemd unit via the
 as long as it's installed under a system path — so the daemon and
 the importer always see the same files. The daemon will create the
 directory and seed a default `config.json` on first start if
-neither exists. That default `config.json` is a complete template:
+neither exists; `smd import`, `smd restore` and `smd provision` never
+do. That default `config.json` is a complete template:
 every operator-editable field is present, with sensible empty
 defaults or canonical public URLs (QRZ XML endpoint, hamnut endpoint,
 QRZ web-profile prefix) prefilled. Edit the fields you care about
@@ -536,13 +566,21 @@ is the one running.
 old daemon is still serving: it reports unknown keys (paths only, values
 omitted), anything the new version's validation would refuse (these
 diagnostics can name ordinary configured values such as a forwarder name or
-an action), and any enabled forwarder it could not construct (forwarder name
-and fault code only; the constructor's own message is never printed). From
+an action), any enabled forwarder it could not construct (forwarder name
+and fault code only; the constructor's own message is never printed), and a
+`config.json` folder or `data_dir` path that names more than one folder. From
 config version 6 the on/off state of each destination lives in the archive's
 destination bindings, which config-check does not open; they are checked at
 startup. Fix
 whatever it names before the restart. A clean check does not test databases
 or listeners; the restart does.
+
+The first update to a build with the station lock (see "One `smd` per
+station"): until the restart, the old daemon still serving holds no lock,
+so an offline command run before the restart (`smd import`,
+`smd restore`, a real `smd provision`) is not refused. Stop the daemon by
+hand first (`smctl stop`), as before. From the restart on, the lock
+applies.
 
 Your data directory survives the upgrade — `dnf` only manages the
 files it installed (the binary and the unit). Database schema

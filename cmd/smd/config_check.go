@@ -62,6 +62,14 @@ func runConfigCheckTo(out io.Writer, args []string) error {
 		path = filepath.Join(dir, "config.json")
 	}
 
+	// Stage 0 — a path a start would refuse as naming more than one folder (W-0033 criterion 1,
+	// amended 2026-12-20), so the update procedure catches it before the restart. No lock is
+	// taken and nothing is created.
+	_, err := oneFolder(parentAsGiven(path))
+	if a := ambiguity("the folder of "+path, err); a != nil {
+		return configCheckRefusal(path, a)
+	}
+
 	unknown, err := config.PreflightUnknownKeys(path)
 	if err != nil {
 		return err // malformed / newer-than-supported — a distinct diagnostic
@@ -83,6 +91,12 @@ func runConfigCheckTo(out io.Writer, args []string) error {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return configCheckRefusal(path, err)
+	}
+	// A relative data_dir is read from this command's working folder, as the daemon reads it
+	// from its own.
+	_, err = oneFolder(cfg.DataDir)
+	if a := ambiguity("the data folder "+cfg.DataDir+" (data_dir in config.json)", err); a != nil {
+		return configCheckRefusal(path, a)
 	}
 
 	// Stage 3 — construct every enabled forwarder, the same Build gate
