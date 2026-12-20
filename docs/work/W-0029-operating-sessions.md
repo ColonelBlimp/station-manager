@@ -9708,3 +9708,17 @@ operator looked is not recorded. Claude's first three reports in the session cal
 **Still not seen at the station:** the hold's block on the page; an Ignore, either verdict; a
 station let back being answered without a hold. The next check needs a screenshot while a hold
 stands.
+
+### Part 9 at the station: the third operating session (2026-12-20; uncommitted when written)
+
+During an FT8 run on 15 m, the operator, in chat: **"saw the answer anyway/Ignore msg"**, and then
+"The msg for a previously worked station". This is the first time the hold's block, with
+**Answer anyway** and **Ignore**, has been seen on the page at the station.
+
+`smd.log` (read by Claude during the run, times and message names only): two holds,
+`holding a repeat — already worked on this band and mode`, hold 1 at 12:49:15 CAT and hold 2 at
+12:57:15, both 15 m FT8. By then the log had no `Ignore decided`, no bypass line and no release
+for staleness. Which hold the operator saw is not recorded.
+
+**Still not seen at the station:** an Ignore, either verdict; a station let back being answered
+without a hold. Why the 2026-12-17 hold was not seen remains unexplained (inbox, 2026-12-17).
