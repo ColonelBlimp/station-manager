@@ -1,0 +1,204 @@
+// Package stationlock is the station-folder lock of ADR 0105 decision 6 and its three
+// amendments (W-0033 slice 1, criteria 1, 5, 6 and 7).
+//
+// While one process holds a station's folders, no other process that takes the lock can work
+// on them. Each folder holds one lock file, FileName. It is opened, created if missing, and then
+// locked without waiting (flock LOCK_EX|LOCK_NB), in two steps as internal/desktopid does
+// (question 12). The kernel frees the lock when its holder exits, however it exits, so a
+// leftover file never blocks.
+//
+// No process removes or replaces a lock file, not even its holder: otherwise one process could
+// still hold the old file while another created and locked a new one, and both would run.
+//
+// An existing lock file is checked before it is used, by the rules desktopid's creation lock
+// applies (codex-054): opened without following a symbolic link, it must be a regular file
+// owned by the running user with mode 0600. Anything else is refused and left unchanged, and so
+// is a file the user cannot open for writing. A new file is never given a mode: a restrictive
+// umask leaves it refused, and the operator removes it (ADR 0105, third amendment). Setting the
+// mode after creating it would let another process see the wrong mode first, and refuse wrongly.
+//
+// The checks are desktopid's rules, not its code: that lock waits, and is private to its
+// package, and three checks do not earn a shared package.
+package stationlock
+
+import (
+	stderr "errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+
+	"github.com/ColonelBlimp/station-manager/internal/errors"
+)
+
+// FileName is the lock file kept in each locked folder. It is not station data: a backup
+// never holds it and a restore never moves it (W-0033 criterion 7).
+const FileName = ".station.lock"
+
+// InUseError reports a folder another process holds. Only EWOULDBLOCK from the lock call
+// means this (criterion 6).
+type InUseError struct{ Dir string }
+
+func (e *InUseError) Error() string { return "station folder " + e.Dir + " is in use" }
+
+// UnsafeError reports a lock file that cannot be used. It was left unchanged.
+type UnsafeError struct{ Path, Reason string }
+
+func (e *UnsafeError) Error() string {
+	return "the lock file " + e.Path + " cannot be used: " + e.Reason
+}
+
+// Lock is one folder's lock file: opened by Open, held once TryLock succeeds. The holder must
+// keep the Lock reachable for as long as it holds the folder, since a collected *os.File is
+// closed, and closing it frees the lock.
+type Lock struct {
+	dir  string
+	path string
+	f    *os.File
+	id   os.FileInfo // the folder, for Set.Holds
+}
+
+// Test seams: the lock call (to inject a failure such as ENOLCK) and the owner check.
+var (
+	flock      = syscall.Flock
+	ownerOf    = statOwner
+	currentUID = os.Geteuid
+)
+
+func statOwner(fi os.FileInfo) (int, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int(st.Uid), true
+}
+
+// Open opens dir's lock file, creating it owner-only if it is missing, and checks it. It does
+// not lock it, and it never creates dir: a folder that does not exist is a generic failure, as
+// is a missing lock file that cannot be created.
+func Open(dir string) (*Lock, error) {
+	const op errors.Op = "stationlock.Open"
+	path := filepath.Join(dir, FileName)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		if reason := refusedOpen(path, err); reason != "" {
+			return nil, &UnsafeError{Path: path, Reason: reason}
+		}
+		return nil, errors.New(op).WithErr(err).WithMsgf("opening the lock file %s", path)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, errors.New(op).WithErr(err).WithMsgf("reading the lock file %s", path)
+	}
+	if reason := unsafeReason(fi); reason != "" {
+		_ = f.Close()
+		return nil, &UnsafeError{Path: path, Reason: reason}
+	}
+	id, err := os.Stat(dir)
+	if err != nil {
+		_ = f.Close()
+		return nil, errors.New(op).WithErr(err).WithMsgf("reading the folder %s", dir)
+	}
+	return &Lock{dir: dir, path: path, f: f, id: id}, nil
+}
+
+// refusedOpen names what is wrong with an existing lock file that could not be opened, or
+// returns "" when the failure is not the file's: nothing is there (the folder is missing or
+// cannot be written), or the error is another kind.
+func refusedOpen(path string, openErr error) string {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return ""
+	}
+	switch {
+	case fi.Mode()&os.ModeSymlink != 0:
+		return "it is a symbolic link"
+	case !fi.Mode().IsRegular():
+		return "it is not a regular file"
+	case stderr.Is(openErr, syscall.EACCES) || stderr.Is(openErr, syscall.EPERM):
+		return fmt.Sprintf("it cannot be opened for writing (%v)", openErr)
+	}
+	return ""
+}
+
+// unsafeReason applies desktopid's checks to an opened lock file.
+func unsafeReason(fi os.FileInfo) string {
+	if !fi.Mode().IsRegular() {
+		return "it is not a regular file"
+	}
+	if uid, ok := ownerOf(fi); !ok || uid != currentUID() {
+		return fmt.Sprintf("it is owned by uid %d, not the running user (%d)", uid, currentUID())
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		return fmt.Sprintf("it has mode %04o, want 0600", perm)
+	}
+	return ""
+}
+
+// TryLock locks the opened file without waiting. On failure the file is closed, and left
+// where it is: a new file stays, empty and 0600, though no one locked the folder.
+func (l *Lock) TryLock() error {
+	const op errors.Op = "stationlock.TryLock"
+	err := flock(int(l.f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err == nil {
+		return nil
+	}
+	_ = l.f.Close()
+	l.f = nil
+	if stderr.Is(err, syscall.EWOULDBLOCK) {
+		return &InUseError{Dir: l.dir}
+	}
+	return errors.New(op).WithErr(err).WithMsgf("locking %s", l.path)
+}
+
+// Acquire opens and locks dir's lock file: Open, then TryLock.
+func Acquire(dir string) (*Lock, error) {
+	l, err := Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := l.TryLock(); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// Release frees the folder. The lock file stays. Releasing twice is harmless.
+func (l *Lock) Release() {
+	if l == nil || l.f == nil {
+		return
+	}
+	_ = flock(int(l.f.Fd()), syscall.LOCK_UN)
+	_ = l.f.Close()
+	l.f = nil
+}
+
+// Set is the folders one process holds: the config folder, and the data folder when it is
+// another folder (criterion 1).
+type Set struct{ locks []*Lock }
+
+// Add records a held lock.
+func (s *Set) Add(l *Lock) { s.locks = append(s.locks, l) }
+
+// Holds reports whether dir, by any path to it, is a folder the set holds.
+func (s *Set) Holds(dir string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	for _, l := range s.locks {
+		if l.f != nil && os.SameFile(fi, l.id) {
+			return true
+		}
+	}
+	return false
+}
+
+// Release frees every folder the set holds.
+func (s *Set) Release() {
+	for _, l := range s.locks {
+		l.Release()
+	}
+	s.locks = nil
+}

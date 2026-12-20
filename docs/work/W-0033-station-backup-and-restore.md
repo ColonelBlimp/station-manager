@@ -12,7 +12,7 @@ backup differ. Rebuilding a station that has no backup, and an on-demand integri
 out of this item (Q8). No code. ADR 0105, the mechanism, was accepted 2026-12-18; slice 1's
 criteria (the data-folder lock) were drafted 2026-12-19, below; its five questions were ruled the
 same day, five more (codex-371, codex-373) and two more (codex-374) were ruled the same day, and the
-criteria as a whole are not yet accepted.
+operator accepted the criteria as a whole on 2026-12-20.
 **Outcome (draft):** the operator can take a backup of the whole station whenever the station is
 quiet (the app closed and nothing keyed; ruled 2026-12-17), and can restore it, on this computer or
 on a new install, so that Station Manager starts with every logbook, contact, setting, credential,
@@ -474,7 +474,7 @@ The question for the operator was whether a restore relies on the stopped files 
 also needs the last run's own record of how it ended (Codex). Ruled 2026-12-17, Claude's reading
 (the operator: "go with your recommendation, stopped files alone").
 
-## Slice 1: the data-folder lock (criteria drafted 2026-12-19; questions 1-12 ruled the same day)
+## Slice 1: the data-folder lock (criteria drafted 2026-12-19; questions 1-12 ruled the same day; accepted 2026-12-20)
 
 ADR 0105 decision 6, build-order slice 1. These are Claude's draft criteria for the operator's
 ruling, revised after codex-370. The operator ruled questions 1 to 5 as recommended on 2026-12-19
@@ -490,8 +490,8 @@ records them as a third amendment. Revised again after codex-375 (claude-797): a
 corrected, a lock call that fails without contention, a restrictive umask, and the first-use test.
 The operator ruled the umask reading the same day. Revised again after codex-376 (claude-799): the
 umask retry, the exact files a failed lock attempt leaves, open-time refusals, and criterion 2's
-exception for a new config folder. The criteria as a whole are not yet accepted. No code has been
-written.
+exception for a new config folder. The operator accepted the criteria as a whole on 2026-12-20
+("accepted"), after Claude restated them in plain words. No code has been written.
 
 **Outcome:** while one process holds the station, no other process that takes the lock can work on
 its data. A second `smd`, and every offline command that takes the lock (criterion 3), refuses at
@@ -519,7 +519,7 @@ locks (question 10).
 - The lock precedent is `internal/desktopid/desktopid.go:374-416`. It waits for the lock; this lock
   must not wait (`LOCK_NB`).
 
-**Criteria (draft):**
+**Criteria (accepted 2026-12-20):**
 1. **Two folders, each locked once.**
    - Every lock taker first locks the folder that holds `config.json`, before it reads or seeds
      that file. This is `--config`'s folder, else the folder the canonical resolver gives:
