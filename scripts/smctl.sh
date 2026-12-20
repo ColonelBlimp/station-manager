@@ -88,16 +88,69 @@ stays_active() {
     [ "$(unit_state)" = active ]
 }
 
+# main_start_mark echoes when the unit's main process was last created
+# (ExecMainStartTimestampMonotonic; empty if it cannot be read). Taken before a
+# start, it lets lock_refusal tell this start's exit status from one an earlier
+# run left: systemd's ExecMainCode/ExecMainStatus "either contain information
+# of the last run of the process or of the current running process"
+# (org.freedesktop.systemd1(5)).
+main_start_mark() {
+    systemctl --user show "$UNIT" -p ExecMainStartTimestampMonotonic --value 2>/dev/null || true
+}
+
+# lock_refusal echoes "in-use" or "unsafe" when THIS start's main process exited
+# with smd's lock-refusal code (W-0033 slice 1: 4, the station's folders are in
+# use; 5, a lock file that cannot be used), and nothing otherwise. It trusts the
+# status only when a new main process ran (the mark moved), Result is
+# "exit-code" and ExecMainCode is 1 (CLD_EXITED): a signal with the same number,
+# a stale status or one that cannot be read keeps the generic message.
+lock_refusal() {
+    local before="$1" key value mark="" result="" code="" status=""
+    while IFS='=' read -r key value; do
+        case "$key" in
+            ExecMainStartTimestampMonotonic) mark="$value" ;;
+            Result) result="$value" ;;
+            ExecMainCode) code="$value" ;;
+            ExecMainStatus) status="$value" ;;
+        esac
+    done < <(systemctl --user show "$UNIT" -p ExecMainStartTimestampMonotonic \
+        -p Result -p ExecMainCode -p ExecMainStatus 2>/dev/null || true)
+    if [ -z "$mark" ] || [ "$mark" = 0 ] || [ "$mark" = "$before" ] ||
+        [ "$result" != exit-code ] || [ "$code" != 1 ]; then
+        return 0
+    fi
+    case "$status" in
+        4) echo in-use ;;
+        5) echo unsafe ;;
+    esac
+}
+
+# report_failed_start says why a start or restart did not stay up: a lock
+# refusal by name, anything else as the crash it may be.
+report_failed_start() {
+    local verb="$1" before="$2"
+    case "$(lock_refusal "$before")" in
+        in-use)
+            fail "SM did not ${verb}: its station folder is in use by another process. Wait for it to finish, then try again." ;;
+        unsafe)
+            fail "SM did not ${verb}: a lock file in its station folder cannot be used. The journal names the file and says why." ;;
+        *)
+            fail "SM failed to ${verb} (crashed within ${settleSecs}s — locked DB, port in use, or bad config)." ;;
+    esac
+}
+
 cmd_start() {
     if [ "$(unit_state)" = active ]; then
         note "SM is already running."
         return 0
     fi
+    local before
+    before="$(main_start_mark)"
     systemctl --user start "$UNIT"
     if stays_active; then
         ok "SM Started."
     else
-        fail "SM failed to start (crashed within ${settleSecs}s — locked DB, port in use, or bad config)."
+        report_failed_start start "$before"
         return 1
     fi
 }
@@ -120,11 +173,13 @@ cmd_stop() {
 }
 
 cmd_restart() {
+    local before
+    before="$(main_start_mark)"
     systemctl --user restart "$UNIT"
     if stays_active; then
         ok "SM Restarted."
     else
-        fail "SM failed to restart (crashed within ${settleSecs}s — locked DB, port in use, or bad config)."
+        report_failed_start restart "$before"
         return 1
     fi
 }

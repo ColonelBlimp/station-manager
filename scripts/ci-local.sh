@@ -255,6 +255,7 @@ step "Tools: the verified client, the Cabrillo reader and the tune probe (fixtur
 python3 -I scripts/smd_client_test.py
 python3 -I scripts/ukeicc_cabrillo_test.py
 python3 -I scripts/tune_probe_test.py
+python3 -I scripts/smctl_test.py
 step "Tools: against a real smd (temporary directory, rig disabled, probe not run)"
 SM_DESKTOP_SMD="$PWD/build/bin/smd" python3 -I scripts/smd_tools_smd_test.py
 

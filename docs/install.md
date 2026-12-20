@@ -97,6 +97,9 @@ a stale path from a prior install). A config/startup error that aborts
 the daemon before logging starts is **also written to `smd.log`** (see
 §6 for its location), so either place shows it — look for the
 `"smd startup failed (fatal) before logging was initialised"` line.
+That copy is written only into a folder the daemon holds: a daemon
+started with `--config` in another folder, or refused because its
+station is in use, leaves it in the journal alone.
 
 For day-to-day start/stop, the package installs a small wrapper,
 `smctl`, alongside the binary:
@@ -113,6 +116,23 @@ that bare `systemctl` cannot — `systemctl` is silent on success and
 the daemon's own output goes to the journal, not your terminal. Use
 plain `systemctl --user enable/disable smd` for the boot-time
 enablement above; `smctl` only handles the running state.
+
+**One `smd` per station.** The daemon holds a lock on its station
+folder, the folder that holds `config.json`, and on its data folder
+when `config.json` puts that elsewhere, for as long as it runs. Each
+holds a small lock file, `.station.lock`; it is not station data, and
+it stays when the daemon stops. A second `smd` on the same station
+refuses at once, even on another port, and changes nothing:
+
+    smd: station folder <folder> is in use. Wait for the other command to finish, or stop the daemon (smctl stop for the service), then retry. No station data changed.
+
+It exits 4. A lock file that cannot be used (a symbolic link, another
+owner, a mode other than 0600, or one this user cannot write) is left
+as it is and named, and the daemon exits 5. The service retries
+neither: the unit stops in `failed` at once, and `smctl start` (or
+`restart`) says which it was, where it would otherwise report a crash.
+A daemon that dies, however it dies, frees the lock; there is nothing
+to clear by hand.
 
 ---
 

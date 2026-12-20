@@ -21,16 +21,22 @@ import (
 // there too (the error still also goes to stderr via main()).
 //
 // Best-effort and side-effect-only: every failure here is swallowed. The log
-// location is resolved via utils.WorkingDir() — the same resolver that found
+// location is resolved via utils.ResolveWorkingDir() — the same resolver that found
 // config.json — so in the normal install (no DataDir redirect) it lands next to
 // the real smd.log. The line matches the zerolog JSON shape the rest of smd.log
 // uses, so `grep '"level":"error"'` and log tooling keep working.
+//
+// It writes only into a folder this process holds (W-0033 criterion 2): with
+// --config in another folder, the default working folder is one the process does
+// not hold, and another process may be working on it; and a process that holds
+// nothing, a refused second smd among them, writes nothing. The folder is never
+// created here; a held one exists.
 func logStartupFailure(startupErr error) {
-	if startupErr == nil {
+	if startupErr == nil || stationHeld == nil {
 		return
 	}
-	wd, err := utils.WorkingDir()
-	if err != nil {
+	wd, err := utils.ResolveWorkingDir()
+	if err != nil || !stationHeld.Holds(wd) {
 		return
 	}
 	logPath := filepath.Join(wd, "log", "smd.log")

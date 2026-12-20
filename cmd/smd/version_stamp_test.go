@@ -119,10 +119,12 @@ func smdVersionValues(t *testing.T, line string) []string {
 func TestLogStartupFailure_CarriesTheBuildVersion(t *testing.T) {
 	withSmdVersionSentinel(t)
 
-	// logStartupFailure resolves its path via utils.WorkingDir(), which honours
-	// SM_WORKING_DIR — so point it at a temp dir rather than the real install.
+	// logStartupFailure resolves its path via utils.ResolveWorkingDir(), which honours
+	// SM_WORKING_DIR — so point it at a temp dir rather than the real install — and writes
+	// only into a folder this process holds (W-0033 criterion 2).
 	tmp := t.TempDir()
 	t.Setenv("SM_WORKING_DIR", tmp)
+	holdForStartupLog(t, tmp)
 
 	logStartupFailure(errors.New("config.json is not valid JSON"))
 
@@ -154,6 +156,7 @@ func TestLogStartupFailure_StillCarriesItsExistingFields(t *testing.T) {
 
 	tmp := t.TempDir()
 	t.Setenv("SM_WORKING_DIR", tmp)
+	holdForStartupLog(t, tmp)
 
 	logStartupFailure(errors.New("SENTINEL-CAUSE-TEXT"))
 

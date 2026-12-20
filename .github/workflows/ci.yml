@@ -417,3 +417,4 @@ jobs:
           python3 -I scripts/smd_client_test.py
           python3 -I scripts/ukeicc_cabrillo_test.py
           python3 -I scripts/tune_probe_test.py
+          python3 -I scripts/smctl_test.py

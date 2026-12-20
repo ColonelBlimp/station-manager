@@ -112,8 +112,9 @@ func main() {
 	}
 
 	if err := runDaemon(); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "smd: %v\n", err)
-		os.Exit(ExitError)
+		code, msg := exitFor("smd", err)
+		_, _ = fmt.Fprintln(os.Stderr, msg)
+		os.Exit(code)
 	}
 	// A clean run() return after POST /v1/restart exits with the restart code so
 	// systemd respawns; a normal SIGTERM / systemctl stop leaves this false → 0.
@@ -219,18 +220,14 @@ func run() error {
 	// care about isolation.
 	adif.ProgramVersion = buildinfo.Version
 
-	// ---- Load configuration ----
-	// defaultConfigPath calls utils.WorkingDir as part of its
-	// resolution, which MkdirAll-creates the directory before any
-	// write — covers the systemd-unit-points-at-uncreated-path
-	// first-run case without a separate explicit call here.
-	cfg, firstRunPath, err := loadConfig(*configPath)
+	// ---- Hold the station and load configuration (ADR 0105 decision 6; W-0033 slice 1) ----
+	// holdStation locks the config folder, loads config.json, then locks the data folder.
+	// The set is held until run returns, just before the process exits.
+	cfg, firstRunPath, held, err := holdStation(*configPath)
 	if err != nil {
-		// Pre-logger failure: mirror into smd.log so a bad config.json isn't a
-		// silent exit (stderr alone only reaches the journal). See logStartupFailure.
-		logStartupFailure(err)
 		return err
 	}
+	defer held.Release()
 
 	// ---- Resolve global User-Agent ----
 	// Single value used by every outbound HTTP caller (forwarders,
