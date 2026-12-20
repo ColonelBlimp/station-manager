@@ -1,6 +1,6 @@
 # Current work
 
-Updated: 2026-12-19
+Updated: 2026-12-20
 
 - **Goal:** the software runs before the UI returns (operator, 2026-12-14); the [`backlog`](backlog.md) holds the order.
 - **State:** ADRs [`0102`](decisions/0102-electron-desktop-host-for-the-ui.md) and 0100 Accepted; 0103 and 0101 **Proposed**. W-0027: A1, C1c, C1d, C2 (operating-client check, at the station), C4 (presence) and D1 (desktop RPM) accepted. A2 (Map window) installed; A3 (closing) built. W-0028 (P1) closed 2026-12-04; no P1 open. W-0029 parts 1 to 9 at the station. W-0032 (drive watch) accepted 2026-12-17.
