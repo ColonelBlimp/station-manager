@@ -35,6 +35,11 @@ var stationHeld *stationlock.Set
 // another process make the folder in between (codex-384 and codex-385, P2).
 var spellingHook = func(stage, p string) {}
 
+// beforeConfigRead runs when the daemon or an offline command, holding its config folder and the
+// folders along a config.json link, is about to read (or, on a first run, seed) config.json: a
+// seam so a test sees whether it got that far (codex-388).
+var beforeConfigRead = func() {}
+
 // afterStationLocked runs once the daemon or an offline command holds its folders, before it
 // writes anything: a seam so a test stops the process there.
 var afterStationLocked = func() {}
@@ -270,46 +275,93 @@ func lockConfigFolder(command, flagPath string, daemon bool) (*stationlock.Set, 
 	// Under that lock, a symbolic link at config.json is followed, and the folder of each name
 	// along it is locked, before config.json is read or seeded (codex-380, P2; codex-381, P1;
 	// codex-382, P2).
-	if err := lockLinkChain(held, cfgFile); err != nil {
+	if err := lockLinkChain(op, held, cfgFile); err != nil {
 		held.Release()
 		return nil, err
 	}
 	return held, nil
 }
 
-// lockLinkChain follows a symbolic link at p to its end, locking the folder of each name in the
-// chain before that name is read: a link lives in its folder, and only a process that holds the
-// folder rewrites it (the daemon seeds config.json over a dangling link), so no link along the
-// chain changes unseen, and the folder of the file at its end, present or yet to be seeded, is
-// held. It stops at a name that is not a link, or whose folder does not exist: nothing can hold
-// that folder, and nothing is read from it. A relative target is resolved from the link's own
-// folder, as the kernel does, without cleaning; filepath.EvalSymlinks applies ".." after the
-// links before it. A link reached through a folder that is itself a symbolic link, changed by a
-// process that takes no lock, is beyond what any lock can see (a stated limit).
-func lockLinkChain(held *stationlock.Set, p string) error {
-	// Linux follows at most 40 symbolic links in one pathname resolution (path_resolution(7)).
-	for range 40 {
+// lockLinkChain follows a symbolic link at cfgFile to its end, locking the folder of each name in
+// the chain before that name is read: a link lives in its folder, and only a process that holds
+// the folder rewrites it (the daemon seeds config.json in place of a dangling link), so no link
+// along the chain changes unseen, and the folder of the file at its end, present or yet to be
+// seeded, is held. A relative target is resolved from the link's own folder, as the kernel does,
+// without cleaning; filepath.EvalSymlinks applies ".." after the links before it.
+//
+// The walk ends where a name does not exist, its folder already held: no config.json at all, or
+// a link into an existing folder without its file. Anything else it cannot follow is refused, the
+// links left as they are and nothing read or seeded (W-0033 criterion 1, amended 2026-12-21):
+// a link into a folder that does not exist (another process could make and hold it before
+// config.json is read; codex-388), a link that cannot be read, a target whose folder cannot be
+// locked, and any other failed lookup, such as a target too long to look up once joined to its
+// folder, though the kernel follows it name by name. A link reached through a folder that is
+// itself a symbolic link, changed by a process that takes no lock, is beyond what any lock can
+// see (a stated limit).
+//
+// After the walk, config.json is looked up through the whole chain, as its reader will, in
+// folders now held. It may succeed, or find that the last name does not exist: a first run's to
+// seed, or an offline command's to refuse. Anything else is refused there, before config.json
+// is read. That covers a chain the kernel cannot follow either, a loop or more than 40 links in
+// one lookup, which the walk can end within its own 40 steps, by following a link round folders
+// it holds, or because the folder links on the way count to the kernel and not to the walk
+// (codex-390); and a last name the walk never looked up, its 40 steps spent on the links before
+// it (codex-391).
+func lockLinkChain(op errors.Op, held *stationlock.Set, cfgFile string) error {
+	last, err := lockEachLink(op, held, cfgFile)
+	if err != nil {
+		return err
+	}
+	_, err = os.Stat(cfgFile)
+	switch {
+	case err == nil, os.IsNotExist(err):
+		return nil
+	case stderr.Is(err, syscall.ELOOP):
+		return errors.New(op).WithMsgf("reading config file %s: its links go round in a loop, or pass through more than 40 links in one lookup (%v). The link was left as it is", cfgFile, err)
+	case last == cfgFile:
+		return errors.New(op).WithErr(err).WithMsgf("reading config file %s", cfgFile)
+	default:
+		return errors.New(op).WithMsgf("reading config file %s: following its link to %s (%v). The link was left as it is", cfgFile, last, err)
+	}
+}
+
+// lockEachLink is lockLinkChain's walk: it follows the links from cfgFile, locking the folder
+// of each target before reading its name, and returns the last name it reached.
+func lockEachLink(op errors.Op, held *stationlock.Set, cfgFile string) (string, error) {
+	p := cfgFile
+	// Linux follows at most 40 symbolic links in one pathname resolution (path_resolution(7));
+	// a chain longer than that is ELOOP to its reader, and lockLinkChain's to refuse.
+	for step := range 40 {
 		fi, err := os.Lstat(p)
-		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
-			return nil
+		switch {
+		case os.IsNotExist(err):
+			return p, nil
+		case err != nil && step == 0:
+			return "", errors.New(op).WithErr(err).WithMsgf("reading config file %s", cfgFile)
+		case err != nil:
+			return "", errors.New(op).WithMsgf("reading config file %s: following its link to %s (%v). The link was left as it is", cfgFile, p, err)
+		case fi.Mode()&os.ModeSymlink == 0:
+			return p, nil
 		}
 		t, err := os.Readlink(p)
 		if err != nil {
-			return nil
+			return "", errors.New(op).WithMsgf("reading config file %s: the link %s could not be read (%v). The link was left as it is", cfgFile, p, err)
 		}
 		if !filepath.IsAbs(t) {
 			t = parentAsGiven(p) + string(os.PathSeparator) + t
 		}
 		dir, err := filepath.EvalSymlinks(parentAsGiven(t))
 		if err != nil {
-			return nil
+			return "", errors.New(op).WithMsgf("reading config file %s: it is a link to %s, in a folder that does not exist or cannot be reached (%v). The link was left as it is", cfgFile, t, err)
 		}
+		// The lock's own refusals, in use and an unsafe lock file, keep their codes and words
+		// (exitFor finds them through the wrapping); any other failure names the link.
 		if err := lockFolder(held, dir); err != nil {
-			return err
+			return "", errors.New(op).WithErr(err).WithMsgf("reading config file %s: it is a link to %s, whose folder could not be locked; the link was left as it is", cfgFile, t)
 		}
 		p = t
 	}
-	return nil
+	return p, nil
 }
 
 // lockDataFolder locks the data folder config.json names, when it is another folder, after
@@ -360,6 +412,7 @@ func holdStation(configPath string) (config.Config, string, *stationlock.Set, er
 	// defaultConfigPath calls utils.WorkingDir as part of its resolution, which
 	// MkdirAll-creates the directory before any write (the folder exists already: it was
 	// created, on a first run, before it was locked).
+	beforeConfigRead()
 	cfg, firstRunPath, err := loadConfig(configPath)
 	if err != nil {
 		// Pre-logger failure: mirror into smd.log so a bad config.json isn't a
@@ -391,6 +444,7 @@ func holdOffline(name, configPath string) (config.Config, string, *stationlock.S
 	if err != nil {
 		return config.Config{}, "", nil, err
 	}
+	beforeConfigRead()
 	cfg, path, err := loadHeldConfig(op, held, configPath)
 	if err != nil {
 		held.Release()

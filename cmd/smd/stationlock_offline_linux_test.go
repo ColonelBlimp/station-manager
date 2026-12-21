@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -885,4 +886,327 @@ func TestOfflineLock_EveryFolderAlongAConfigLinkChainIsLocked(t *testing.T) {
 	wantNotOpened(t, w, "config.json")
 	d.resume()
 	d.wait(t)
+}
+
+// readMarker is what the helper prints, with SMD_LOCK_HELPER_MARK_READ set, when it is about to
+// read or seed config.json (beforeConfigRead).
+const readMarker = "LOCK-HELPER: reading config"
+
+// runMarked runs `smd args…` in seam mode with the read marker on, workDir as SM_WORKING_DIR.
+func runMarked(t *testing.T, workDir string, args ...string) (code int, stdout, stderrText string) {
+	t.Helper()
+	h := startHelperEnv(t, workDir, "seam", 0, t.TempDir(), "", []string{"SMD_LOCK_HELPER_MARK_READ=1"}, args...)
+	_ = h.stdin.Close()
+	h.wait(t)
+	return h.code, h.out(), h.stderr.String()
+}
+
+// linkRuns says how the daemon (default folder A) and an import (--config A/config.json) are
+// run on a config folder A.
+func linkRuns(a string) map[string]func(t *testing.T) (int, string, string) {
+	cfg := filepath.Join(a, "config.json")
+	return map[string]func(t *testing.T) (int, string, string){
+		"smd": func(t *testing.T) (int, string, string) { return runMarked(t, a) },
+		"import": func(t *testing.T) (int, string, string) {
+			return runMarked(t, t.TempDir(), "import", "--config", cfg, filepath.Join(t.TempDir(), "in.adi"))
+		},
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A config.json link into a folder that does not exist is refused before config.json is read
+// or seeded, at either hop, by the daemon's default start and by an import: exit 1, naming
+// config.json and the link's target, with every link left as it was and nothing created
+// (W-0033 criterion 1, amended 2026-12-21; codex-388). The default start used to replace the
+// link with a fresh config.json. The read marker fires on the controls, so its absence means
+// the refusal came first: a link into an existing folder with its file, and a link into an
+// existing folder without its file, where the daemon still seeds in place of the link.
+func TestOfflineLock_AConfigLinkIntoAMissingFolderIsRefusedAndKept(t *testing.T) {
+	for _, hop := range []string{"first hop", "second hop"} {
+		for _, command := range []string{"smd", "import"} {
+			t.Run(hop+", "+command, func(t *testing.T) {
+				root := t.TempDir()
+				a, b, c := filepath.Join(root, "A"), filepath.Join(root, "B"), filepath.Join(root, "C")
+				if err := os.Mkdir(a, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				links := map[string]string{filepath.Join(a, "config.json"): filepath.Join(b, "config.json")}
+				missing, target := b, filepath.Join(b, "config.json")
+				if hop == "second hop" {
+					if err := os.Mkdir(b, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					links[filepath.Join(b, "config.json")] = filepath.Join(c, "config.json")
+					missing, target = c, filepath.Join(c, "config.json")
+				}
+				for link, to := range links {
+					symlink(t, to, link)
+				}
+				code, stdout, errText := linkRuns(a)[command](t)
+				cfg := filepath.Join(a, "config.json")
+				if code != ExitError || strings.Contains(stdout, readMarker) || strings.Contains(stdout, lockedMarker) ||
+					!strings.Contains(errText, cfg) || !strings.Contains(errText, target) || !strings.Contains(errText, "left as it is") {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want %d before any read, naming %s and %s, the link left as it is", code, stdout, errText, ExitError, cfg, target)
+				}
+				for link, to := range links {
+					if got, err := os.Readlink(link); err != nil || got != to {
+						t.Fatalf("the link %s now reads %q (%v); want it left pointing to %s", link, got, err, to)
+					}
+				}
+				if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+					t.Fatalf("%s was created (%v)", missing, err)
+				}
+			})
+		}
+	}
+	for _, command := range []string{"smd", "import"} {
+		t.Run("control, a link into a folder with its file, "+command, func(t *testing.T) {
+			a, b := t.TempDir(), t.TempDir()
+			writeOffConfig(t, filepath.Join(b, "config.json"), t.TempDir(), "http://127.0.0.1:1")
+			symlink(t, filepath.Join(b, "config.json"), filepath.Join(a, "config.json"))
+			code, stdout, errText := linkRuns(a)[command](t)
+			if code != 0 || !strings.Contains(stdout, readMarker) || !strings.Contains(stdout, lockedMarker) {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want the read marker and the station held", code, stdout, errText)
+			}
+		})
+	}
+	t.Run("control, a link into a folder without its file, smd seeds in place of the link", func(t *testing.T) {
+		a, b := t.TempDir(), t.TempDir()
+		symlink(t, filepath.Join(b, "config.json"), filepath.Join(a, "config.json"))
+		code, stdout, errText := linkRuns(a)["smd"](t)
+		if code != 0 || !strings.Contains(stdout, readMarker) || !strings.Contains(stdout, lockedMarker) {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want the read marker and the station held", code, stdout, errText)
+		}
+		if fi, err := os.Lstat(filepath.Join(a, "config.json")); err != nil || !fi.Mode().IsRegular() {
+			t.Fatalf("config.json is %v (%v); want the seeded file in place of the link", fi, err)
+		}
+		if _, err := os.Lstat(filepath.Join(b, stationlock.FileName)); err != nil {
+			t.Fatalf("the link's folder was not locked: %v", err)
+		}
+	})
+}
+
+// A link the walk cannot follow, though the kernel can, is refused rather than skipped
+// (codex-388, P2): A's link target is "../B/" then enough "./" that A's path plus the target
+// passes the 4,096-byte limit, so the walk's lookup fails with ENAMETOOLONG, while the kernel
+// resolves the target name by name, through B's link, to C's config, which another process
+// holds. The daemon and an import must exit 1 without opening it. A short link to the same B
+// gives exit 4, also without opening it: that tells a failed walk from a lock check.
+func TestOfflineLock_ALinkTheWalkCannotFollowIsRefused(t *testing.T) {
+	setup := func(t *testing.T, long bool) (a, c string) {
+		root := t.TempDir()
+		a, b, c := filepath.Join(root, "A"), filepath.Join(root, "B"), filepath.Join(root, "C")
+		for _, d := range []string{a, b, c} {
+			if err := os.Mkdir(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeOffConfig(t, filepath.Join(c, "config.json"), t.TempDir(), "http://127.0.0.1:1")
+		symlink(t, filepath.Join(c, "config.json"), filepath.Join(b, "config.json"))
+		target := "../B/config.json"
+		if long {
+			n := (4120-len(a)-len(target))/2 + 1
+			target = "../B/" + strings.Repeat("./", n) + "config.json"
+			if len(target) >= 4095 {
+				t.Fatalf("the target is %d bytes; a link holds at most 4095", len(target))
+			}
+		}
+		symlink(t, target, filepath.Join(a, "config.json"))
+		hold(t, c)
+		// The kernel reaches C's config through A's link; the walk's expanded name is too long.
+		viaA, err1 := os.Stat(filepath.Join(a, "config.json"))
+		atC, err2 := os.Stat(filepath.Join(c, "config.json"))
+		if err1 != nil || err2 != nil || !os.SameFile(viaA, atC) {
+			t.Fatalf("A's link does not reach C's config: %v, %v", err1, err2)
+		}
+		if _, err := os.Lstat(a + "/" + target); long != stderr.Is(err, syscall.ENAMETOOLONG) {
+			t.Fatalf("the expanded lookup gave %v; want ENAMETOOLONG only for the long target", err)
+		}
+		return a, c
+	}
+	for _, command := range []string{"smd", "import"} {
+		t.Run("long, "+command, func(t *testing.T) {
+			a, c := setup(t, true)
+			w := watchOpens(t, c)
+			code, stdout, errText := linkRuns(a)[command](t)
+			if code != ExitError || strings.Contains(stdout, readMarker) || !strings.Contains(errText, filepath.Join(a, "config.json")) {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want %d before any read, naming A's config.json", code, stdout, errText, ExitError)
+			}
+			wantNotOpened(t, w, "config.json")
+		})
+		t.Run("short, held, "+command, func(t *testing.T) {
+			a, c := setup(t, false)
+			w := watchOpens(t, c)
+			code, stdout, errText := linkRuns(a)[command](t)
+			if code != ExitInUse || strings.Contains(stdout, readMarker) {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want %d before any read", code, stdout, errText, ExitInUse)
+			}
+			wantNotOpened(t, w, "config.json")
+		})
+	}
+}
+
+// linkChain makes a's config.json the first of files symbolic links, each in a, the last to
+// the name end in a; the first folders of them reach the next name through a folder link
+// (dN → .). The kernel counts every link it follows in one lookup, the folder links too.
+func linkChain(t *testing.T, a string, files, folders int, end string) {
+	t.Helper()
+	names := []string{"config.json"}
+	for i := 1; i < files; i++ {
+		names = append(names, "l"+strconv.Itoa(i))
+	}
+	names = append(names, end)
+	for i := range files {
+		target := names[i+1]
+		if i < folders {
+			d := "d" + strconv.Itoa(i)
+			symlink(t, ".", filepath.Join(a, d))
+			target = d + "/" + target
+		}
+		symlink(t, target, filepath.Join(a, names[i]))
+	}
+}
+
+// A config.json link the kernel cannot follow, a loop or more than 40 links in one lookup
+// counting the folder links on its way (codex-390, P2), is refused before config.json is read,
+// like any link the walk cannot follow (W-0033 criterion 1, amended 2026-12-21): exit 1,
+// naming config.json, every link left as it was and nothing new in its folder but the lock
+// file. The daemon used to read it, fail with ELOOP and write smd.log there. The walk's own 40
+// steps end without a refusal on two of these: a link to itself, followed round its held
+// folder, and 39 file links through two folder links. A last name that cannot be looked up is
+// refused at any length, at 40 links too, where the walk's steps run out before it reaches that
+// name (codex-391, P2). At the limit, 40 links of either kind still start, and 40 links to a
+// missing file still seed.
+func TestOfflineLock_AConfigLinkTheKernelCannotFollowIsRefused(t *testing.T) {
+	tooLong := strings.Repeat("q", 256)
+	refused := map[string]func(t *testing.T, a string){
+		"a link to itself":                                       func(t *testing.T, a string) { symlink(t, "config.json", filepath.Join(a, "config.json")) },
+		"41 file links":                                          func(t *testing.T, a string) { linkChain(t, a, 41, 0, "real.json") },
+		"39 file links through 2 folder links":                   func(t *testing.T, a string) { linkChain(t, a, 39, 2, "real.json") },
+		"39 file links to a name too long":                       func(t *testing.T, a string) { linkChain(t, a, 39, 0, tooLong) },
+		"40 file links to a name too long":                       func(t *testing.T, a string) { linkChain(t, a, 40, 0, tooLong) },
+		"39 file links through 1 folder link to a name too long": func(t *testing.T, a string) { linkChain(t, a, 39, 1, tooLong) },
+	}
+	// The overlong target the refusal must name, as the walk spells it from a: the last name
+	// and not a link before it (codex-392).
+	lastOf := map[string]string{
+		"39 file links to a name too long":                       tooLong,
+		"40 file links to a name too long":                       tooLong,
+		"39 file links through 1 folder link to a name too long": "d0/" + tooLong,
+	}
+	for name, build := range refused {
+		for _, command := range []string{"smd", "import"} {
+			t.Run(name+", "+command, func(t *testing.T) {
+				a := t.TempDir()
+				build(t, a)
+				writeOffConfig(t, filepath.Join(a, "real.json"), t.TempDir(), "http://127.0.0.1:1")
+				before := tree(t, a)
+				code, stdout, errText := linkRuns(a)[command](t)
+				cfg := filepath.Join(a, "config.json")
+				if code != ExitError || strings.Contains(stdout, readMarker) || strings.Contains(stdout, lockedMarker) ||
+					!strings.Contains(errText, cfg) || !strings.Contains(errText, "left as it is") {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want %d before any read, naming %s, the link left as it is", code, stdout, errText, ExitError, cfg)
+				}
+				if rel, ok := lastOf[name]; ok {
+					if want := "following its link to " + a + "/" + rel + " ("; !strings.Contains(errText, want) || !strings.Contains(errText, "file name too long") {
+						t.Fatalf("stderr %q; want it to name the last target, %q, and the cause, file name too long", errText, want)
+					}
+				}
+				wantOnlyANewLockFile(t, "the config folder", a, before, tree(t, a))
+			})
+		}
+	}
+	started := map[string]func(t *testing.T, a string){
+		"40 file links":                       func(t *testing.T, a string) { linkChain(t, a, 40, 0, "real.json") },
+		"39 file links through 1 folder link": func(t *testing.T, a string) { linkChain(t, a, 39, 1, "real.json") },
+	}
+	for name, build := range started {
+		for _, command := range []string{"smd", "import"} {
+			t.Run("control, "+name+", "+command, func(t *testing.T) {
+				a := t.TempDir()
+				build(t, a)
+				writeOffConfig(t, filepath.Join(a, "real.json"), t.TempDir(), "http://127.0.0.1:1")
+				code, stdout, errText := linkRuns(a)[command](t)
+				if code != 0 || !strings.Contains(stdout, readMarker) || !strings.Contains(stdout, lockedMarker) {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want the read marker and the station held", code, stdout, errText)
+				}
+			})
+		}
+	}
+	t.Run("control, 40 file links to a missing file, smd seeds in place of the link", func(t *testing.T) {
+		a := t.TempDir()
+		linkChain(t, a, 40, 0, "real.json")
+		code, stdout, errText := linkRuns(a)["smd"](t)
+		if code != 0 || !strings.Contains(stdout, readMarker) || !strings.Contains(stdout, lockedMarker) {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want the read marker and the station held", code, stdout, errText)
+		}
+		if fi, err := os.Lstat(filepath.Join(a, "config.json")); err != nil || !fi.Mode().IsRegular() {
+			t.Fatalf("config.json is %v (%v); want the seeded file in place of the link", fi, err)
+		}
+	})
+}
+
+// A refusal on the way to config.json names what is known (codex-390): a config.json that
+// cannot be looked up is not called a link; a link whose target's folder is a file names
+// config.json and the target; and a lock refusal along a link keeps its own exit code (5 here;
+// 4 in TestOfflineLock_ALinkTheWalkCannotFollowIsRefused) and words.
+func TestOfflineLock_ARefusalOnTheWayToConfigNamesWhatIsKnown(t *testing.T) {
+	runs := func(cfg string) map[string]func(t *testing.T) (int, string, string) {
+		return map[string]func(t *testing.T) (int, string, string){
+			"smd": func(t *testing.T) (int, string, string) { return runMarked(t, t.TempDir(), "--config", cfg) },
+			"import": func(t *testing.T) (int, string, string) {
+				return runMarked(t, t.TempDir(), "import", "--config", cfg, filepath.Join(t.TempDir(), "in.adi"))
+			},
+		}
+	}
+	for _, command := range []string{"smd", "import"} {
+		t.Run("a name too long to look up, "+command, func(t *testing.T) {
+			cfg := filepath.Join(t.TempDir(), strings.Repeat("x", 256))
+			code, stdout, errText := runs(cfg)[command](t)
+			// The exact words, not a search for "link", which the temporary path can hold
+			// (codex-391, P3).
+			want := map[string]string{"smd": "smd: smd.lock: ", "import": "smd: smd.import.lock: "}[command] +
+				"reading config file " + cfg + ": lstat " + cfg + ": file name too long\n"
+			if code != ExitError || strings.Contains(stdout, readMarker) || errText != want {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want %d before any read, and exactly %q", code, stdout, errText, ExitError, want)
+			}
+		})
+		t.Run("a link through a file, "+command, func(t *testing.T) {
+			a := t.TempDir()
+			writeFile(t, filepath.Join(a, "file"), "")
+			cfg, target := filepath.Join(a, "config.json"), filepath.Join(a, "file", "config.json")
+			symlink(t, target, cfg)
+			code, stdout, errText := runs(cfg)[command](t)
+			if code != ExitError || strings.Contains(stdout, readMarker) || !strings.Contains(errText, cfg) ||
+				!strings.Contains(errText, target) || !strings.Contains(errText, "not a directory") || !strings.Contains(errText, "left as it is") {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want %d before any read, naming %s, %s and the cause, the link left as it is", code, stdout, errText, ExitError, cfg, target)
+			}
+			if got, err := os.Readlink(cfg); err != nil || got != target {
+				t.Fatalf("the link now reads %q (%v); want %s", got, err, target)
+			}
+		})
+		t.Run("an unsafe lock file along the link, "+command, func(t *testing.T) {
+			a, b := t.TempDir(), t.TempDir()
+			writeOffConfig(t, filepath.Join(b, "config.json"), t.TempDir(), "http://127.0.0.1:1")
+			cfg := filepath.Join(a, "config.json")
+			symlink(t, filepath.Join(b, "config.json"), cfg)
+			lockPath := filepath.Join(b, stationlock.FileName)
+			symlink(t, filepath.Join(t.TempDir(), "elsewhere"), lockPath)
+			prefix := "smd"
+			if command == "import" {
+				prefix = "smd import"
+			}
+			code, stdout, errText := runs(cfg)[command](t)
+			want := prefix + ": the lock file " + lockPath + " cannot be used: it is a symbolic link. It was left unchanged; no station data changed.\n"
+			if code != ExitUnsafeLock || errText != want || strings.Contains(stdout, readMarker) {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want %d and exactly %q", code, stdout, errText, ExitUnsafeLock, want)
+			}
+		})
+	}
 }

@@ -72,6 +72,9 @@ func TestDaemonLockHelper(t *testing.T) {
 			}
 		}
 	}
+	if os.Getenv("SMD_LOCK_HELPER_MARK_READ") != "" {
+		beforeConfigRead = func() { fmt.Println(readMarker) }
+	}
 	pauseAt := map[string]string{
 		"walked": os.Getenv("SMD_LOCK_HELPER_SPELLING_PAUSE"),
 		"failed": os.Getenv("SMD_LOCK_HELPER_STAT_PAUSE"),

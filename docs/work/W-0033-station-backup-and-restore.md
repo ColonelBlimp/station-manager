@@ -581,6 +581,28 @@ locks (question 10).
        lock files may remain (ADR 0105:340-344); station data is untouched.
      - `smd config-check`, which takes no lock, reports the same ambiguity, so the update
        procedure catches it before the restart.
+   - **Amended 2026-12-21: a `config.json` link the walk cannot follow is refused, and kept** (the
+     operator, in chat: "go with your recommendations, refuse and keep the link"; the commit review
+     of `7484d23f`, codex-388 and codex-389, claude-823 and claude-824). A link into a folder that
+     does not exist let another process make and hold that folder before `config.json` was read; a
+     target too long to look up once joined to its folder was skipped though the kernel follows it.
+     So the daemon and the commands that take the lock refuse, before `config.json` is read or
+     seeded, a link into a folder that does not exist or cannot be reached, a link that cannot be
+     read, a target whose folder cannot be locked, any other failed lookup along the chain, the last
+     name's included (codex-391), and (codex-390) a chain the kernel cannot follow either: a loop,
+     or more than 40 links in one lookup, counting the folder links on the way. They exit 1, name
+     `config.json`, the target where it is known and the cause, leave every link as it is and write
+     nothing to the log; the only new files are empty lock files in the folders they locked before
+     refusing (ADR 0105:340-344). A lock refusal along the chain keeps its own code, 4 or 5. A
+     default start used to replace a link into a folder that does not exist with a fresh
+     `config.json`; it no longer does (a loop already failed unseeded). Two cases stay as they were:
+     no `config.json` at all (a first run seeds it), and a link into an existing folder whose file
+     is missing (that folder is locked, and a default first run seeds `config.json` in place of the
+     link). The service retries an exit 1 after five seconds, up to five starts in two minutes, and
+     then stops in `failed` (`packaging/smd.service`). So a recovery stops it first (`smctl stop`),
+     restores both the folder and its file or corrects the link, runs `systemctl --user reset-failed
+     smd` if the service had stopped in `failed`, then starts it: a folder restored without its file
+     while the service retries is the second case.
 2. **One `smd` per station.** A second `smd` exits non-zero at once and writes nothing but its
    lock files (question 6): no `config.json` (not even on a first run, where one would otherwise be
    seeded), no database, no log line and no directory. The one exception is a folder it created

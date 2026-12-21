@@ -161,6 +161,22 @@ link is fine, and so is a `config.json` that is itself a link. The
 daemon makes a missing data folder only when no `..` follows a missing
 part of its path: `data`, `./data` or an absolute path, say.
 
+**A `config.json` link must lead to a folder that exists.** If
+`config.json` is a symbolic link into a folder that does not exist (or
+cannot be reached), or its links go round in a loop, the daemon and the
+commands that take the lock refuse before reading it: they exit 1, name
+the link's target where it is known, and leave the link as it is.
+Earlier builds' default start replaced a link into a missing folder with
+a fresh `config.json`. The service retries a refused start after five
+seconds, up to five starts in two minutes, then stops in `failed`. To
+recover, stop it first (`smctl stop`), restore the folder together with
+its `config.json` or correct the link, run `systemctl --user
+reset-failed smd` if it had stopped in `failed`, then start it. A link
+into an existing folder whose `config.json` is missing is different: a
+first run writes a fresh `config.json` in place of the link, so
+restoring the folder without its file while the service retries loses
+the link.
+
 ---
 
 ## 4. First-run setup (REQUIRED)
