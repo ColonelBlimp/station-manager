@@ -667,7 +667,7 @@ func TestOfflineLock_ASymlinkedConfigLocksItsTargetsFolder(t *testing.T) {
 				wd, cfgArg = linkDir, ""
 			}
 			code, stdout, errText := runLock(t, wd, c.args(cfgArg, st.adif)...)
-			wantRefusedInUse(t, code, stdout, errText, c.prefix, st.cfgDir)
+			wantRefusedInUse(t, code, stdout, errText, c.prefix, resolvedPath(t, st.cfgDir))
 			wantNotOpened(t, w, "config.json", "in.adi")
 			wantSameTree(t, "the held folder", before, tree(t, st.cfgDir))
 		})
@@ -783,7 +783,7 @@ func TestOfflineLock_ADanglingConfigSymlinkLocksItsTargetsFolder(t *testing.T) {
 				wd, cfgArg = linkDir, ""
 			}
 			code, stdout, errText := runLock(t, wd, c.args(cfgArg, st.adif)...)
-			wantRefusedInUse(t, code, stdout, errText, c.prefix, target)
+			wantRefusedInUse(t, code, stdout, errText, c.prefix, resolvedPath(t, target))
 			if got, err := os.Readlink(link); err != nil || got != filepath.Join(target, "config.json") {
 				t.Fatalf("the link is now %q (%v); want it left as it was", got, err)
 			}
@@ -819,7 +819,7 @@ func TestOfflineLock_AConfigSymlinkIsFollowedUnderTheLock(t *testing.T) {
 		imp.resume()
 		_ = imp.stdin.Close()
 		imp.wait(t)
-		wantRefusedInUse(t, imp.code, imp.out(), imp.stderr.String(), "smd import", target)
+		wantRefusedInUse(t, imp.code, imp.out(), imp.stderr.String(), "smd import", resolvedPath(t, target))
 		wantNotOpened(t, w, "config.json")
 		d.resume()
 		d.wait(t)
@@ -845,7 +845,7 @@ func TestOfflineLock_AConfigSymlinkIsFollowedUnderTheLock(t *testing.T) {
 		imp.resume()
 		_ = imp.stdin.Close()
 		imp.wait(t)
-		wantRefusedInUse(t, imp.code, imp.out(), imp.stderr.String(), "smd import", st.cfgDir)
+		wantRefusedInUse(t, imp.code, imp.out(), imp.stderr.String(), "smd import", resolvedPath(t, st.cfgDir))
 		wantNotOpened(t, w, "config.json")
 	})
 }
@@ -882,7 +882,7 @@ func TestOfflineLock_EveryFolderAlongAConfigLinkChainIsLocked(t *testing.T) {
 	imp.resume()
 	_ = imp.stdin.Close()
 	imp.wait(t)
-	wantRefusedInUse(t, imp.code, imp.out(), imp.stderr.String(), "smd import", b)
+	wantRefusedInUse(t, imp.code, imp.out(), imp.stderr.String(), "smd import", resolvedPath(t, b))
 	wantNotOpened(t, w, "config.json")
 	d.resume()
 	d.wait(t)
@@ -1052,6 +1052,25 @@ func TestOfflineLock_ALinkTheWalkCannotFollowIsRefused(t *testing.T) {
 	}
 }
 
+// resolvedPath is p with the symbolic links in its path resolved: how a refusal names a folder
+// reached through a config.json link, whose path the walk resolves before locking it. A TMPDIR
+// that is itself a link makes the two spellings differ (codex-393).
+func resolvedPath(t *testing.T, p string) string {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// resolvedTempDir is t.TempDir() resolved, for a test that counts the links a lookup follows
+// (a TMPDIR that is a link adds one to each) or expects the resolved name of a folder.
+func resolvedTempDir(t *testing.T) string {
+	t.Helper()
+	return resolvedPath(t, t.TempDir())
+}
+
 // linkChain makes a's config.json the first of files symbolic links, each in a, the last to
 // the name end in a; the first folders of them reach the next name through a folder link
 // (dN → .). The kernel counts every link it follows in one lookup, the folder links too.
@@ -1103,7 +1122,7 @@ func TestOfflineLock_AConfigLinkTheKernelCannotFollowIsRefused(t *testing.T) {
 	for name, build := range refused {
 		for _, command := range []string{"smd", "import"} {
 			t.Run(name+", "+command, func(t *testing.T) {
-				a := t.TempDir()
+				a := resolvedTempDir(t)
 				build(t, a)
 				writeOffConfig(t, filepath.Join(a, "real.json"), t.TempDir(), "http://127.0.0.1:1")
 				before := tree(t, a)
@@ -1129,7 +1148,7 @@ func TestOfflineLock_AConfigLinkTheKernelCannotFollowIsRefused(t *testing.T) {
 	for name, build := range started {
 		for _, command := range []string{"smd", "import"} {
 			t.Run("control, "+name+", "+command, func(t *testing.T) {
-				a := t.TempDir()
+				a := resolvedTempDir(t)
 				build(t, a)
 				writeOffConfig(t, filepath.Join(a, "real.json"), t.TempDir(), "http://127.0.0.1:1")
 				code, stdout, errText := linkRuns(a)[command](t)
@@ -1140,7 +1159,7 @@ func TestOfflineLock_AConfigLinkTheKernelCannotFollowIsRefused(t *testing.T) {
 		}
 	}
 	t.Run("control, 40 file links to a missing file, smd seeds in place of the link", func(t *testing.T) {
-		a := t.TempDir()
+		a := resolvedTempDir(t)
 		linkChain(t, a, 40, 0, "real.json")
 		code, stdout, errText := linkRuns(a)["smd"](t)
 		if code != 0 || !strings.Contains(stdout, readMarker) || !strings.Contains(stdout, lockedMarker) {
@@ -1192,7 +1211,7 @@ func TestOfflineLock_ARefusalOnTheWayToConfigNamesWhatIsKnown(t *testing.T) {
 			}
 		})
 		t.Run("an unsafe lock file along the link, "+command, func(t *testing.T) {
-			a, b := t.TempDir(), t.TempDir()
+			a, b := t.TempDir(), resolvedTempDir(t)
 			writeOffConfig(t, filepath.Join(b, "config.json"), t.TempDir(), "http://127.0.0.1:1")
 			cfg := filepath.Join(a, "config.json")
 			symlink(t, filepath.Join(b, "config.json"), cfg)
