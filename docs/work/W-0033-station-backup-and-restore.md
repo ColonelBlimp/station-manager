@@ -908,6 +908,206 @@ offline command and not `smd`):
     the file already locked and linking it into place was Claude's, not Codex's; Codex's
     recommendation was the ordering guarantee alone.
 
+## Slice 2: the daemon's live state (criteria drafted 2026-12-22; questions 1-5 ruled the same day)
+
+ADR 0105 decision 2, build-order slice 2. These are Claude's draft criteria for the operator's
+ruling; no code has been written. Slice 2 builds the route alone: nothing reads it until slice 3,
+`smd backup`. Revised the same day after codex-394 (claude-833): one coherent answer, first setup,
+SM Cloud adoption, overlapping work, app exit apart from stream loss, the evidence events, and
+corrected tests. Revised again after codex-395 (claude-834): the rollback rule kept, with the
+ordering reserved before the change; when a claimed upload and an evidence slot stop counting;
+the barrier test corrected; and question 4 widened to configuration and contacts. The operator
+ruled questions 1 to 5 the same day, each as Claude recommended ("go with your recommendations";
+claude-835), and ADR 0105 records them as a fourth amendment. The criteria as a whole are not yet
+accepted.
+
+**Outcome:** a program of the operator's own user can ask the running daemon, without changing
+anything, for what only the daemon knows about whether the station is quiet. From two answers alone
+it can tell whether anything that would make the station not quiet began between them, even if it
+was over by the second answer, and whether the daemon restarted between them.
+
+**Nearest confusable outcome: a snapshot of the current state.** A route that answers only "idle
+now" passes two idle readings with an upload queued and delivered between them, an app opened and
+closed, or an FT8 arm that came and went (codex-367). So does a counter that is not published
+together with the state it describes. Moved too late, a reading sees the change's effect in a file
+beside the old counter. Moved too early, a first reading sees the new counter and still idle; the
+work then shows, finishes, and a second reading sees the same counter and idle again (codex-394).
+
+**What exists today** (read 2026-12-22 at `be4a799f`):
+- **A run identifier:** `processInstance` (`internal/api/handler_version.go:17`), made once per
+  process from the start time in nanoseconds. It is already published as `instance` in
+  `GET /v1/version`, as `daemon_instance` in `GET /v1/app/lifetime` and as the
+  `X-Sm-Daemon-Instance` header. The `/v1/version` entry in `api-endpoints.md` leaves `instance`
+  out.
+- **A counter to follow:** the app admission generation, moved under `appAdmission.mu` when an app
+  lifetime is admitted (`internal/api/app_admission.go:310,350`), at one place. Reading, logging
+  and settings are served with no app admitted (`app_admission.go:46-48`), so settings and
+  logbooks can change while no app is.
+- **Upload rows have no single place in Go.** Every insert is `sqlite.InsertQsoUploadTx`
+  (`internal/database/sqlite/api_context.go:3345`, an upsert that re-arms a row to `pending`),
+  inside the caller's transaction. Its callers are logging, editing and deleting (the FT8 logger
+  included), the forwarder uploads route, the SM Cloud reconciler's repairs
+  (`internal/forwarding/smcloud/reconcile.go:312,319`) and stamp sync (the worker's hook and the
+  session email). Rows are also re-armed by update: the queue retry route, the worker's transient
+  retry, and the reset at start, which runs before HTTP serves (`cmd/smd/lifecycle.go:105-122`;
+  `lifecycle_adapters.go:846,906`). An enqueue for a row already `pending` resets its retry state
+  (`api_context.go:3386-3398`). The worker claims rows in batches and, if cancelled, leaves the
+  rest of a batch claimed (`internal/forwarding/worker/worker.go:224-250`). Its stamp hook runs
+  after an upload commits and can queue another row (`worker.go:570-605`). Nothing counts
+  transitions.
+- **Logging that queues nothing:** a live submission takes the saved QSL defaults where it leaves
+  them empty (`internal/api/handler_qso.go:261`, `internal/adif/adif.go:54`). A contact in a
+  logbook with no enabled binding queues no row (`internal/qsoservice/submit.go:500-515`).
+- **Keying:** tune and FT8 TX begin under the bridge's lock (`internal/bridge/tune.go:171`,
+  `ft8tx.go:127`). `TxActive` leaves uncertain TX out on purpose (`service.go:930-942`);
+  `TxUncertain` reports it (`txconfirm.go:639`). Uncertain TX is set at four places, one of them at
+  connect with no keying (`txconfirm.go:671-681`). An FT8 arm has one path, `armTx`
+  (`internal/ft8/servicetx.go:208`); `OperatingState` reports it (`operatingstate.go:43`). The arm
+  outlives the app for the presence grace, which starts when the armed lifetime's last FT8 stream
+  closes (`presence.go:83-93`); a confirmed app exit retires FT8 and clears the holder
+  (`internal/api/operating_session.go:503-511,545-551`).
+- **Work in flight:** `OperationInFlight` (`internal/archive/default_change.go:72`) names a
+  default-logbook change, an activation or a logbook deletion. Creating or editing a logbook does
+  not pass through it (`internal/api/handler_logbook.go:79,145`; deletion does, `:177`). Nothing
+  reports an archive being created (`manager.go:152` holds the manager's lock throughout), an
+  upload being sent (only the row's `in_progress`), a reconcile pass, or an SM Cloud adoption
+  attempt. The hourly pass and `POST /v1/smcloud/reconcile` can overlap (`reconcile.go:45,234`;
+  `internal/api/handler_smcloud.go:83-121`). Home's adopter starts after HTTP, checks at once and
+  then hourly, and records its confirmation outside reconciliation (`cmd/smd/lifecycle.go:123-125`;
+  `internal/forwarding/smcloud/adoption/adopter.go:127-142`). First setup's completing save
+  writes the archive's default logbook before it saves the configuration
+  (`internal/api/handler_config.go:950,1664`). A configuration save can commit and still answer
+  500 (`handler_config.go:811-819`).
+- **Evidence:** `GET /v1/evidence/status` reports the running sync value, false whenever the
+  service is not running (`internal/evidence/service.go:628,644`). Decision 2 wants the saved
+  setting. A saved `evidence.sync` on without the SM Cloud credentials fails validation
+  (`internal/config/validate.go:489-500`). A slot can wait in memory before any row or loss
+  exists (`service.go:550-584,1063-1068`). On a full queue, and on a panic before a slot is
+  written, the pending count drops before the loss is recorded (`service.go:579-583,1030-1068`).
+  Nothing reports an open loss interval (`service.go:1260`).
+- **Access:** one credential, the operating credential, on the desktop app listener. Every route
+  but `GET /v1/healthz` needs it (`internal/api/operating_client.go:113`; `api-endpoints.md`,
+  Conventions).
+
+**Criteria (draft):**
+1. **One read-only route,** `GET /v1/station/live-state` (question 1), with the operating
+   credential, documented in `api-endpoints.md` in the same change. Reading it changes nothing:
+   no station file is written (the ordinary access log line aside), the generation does not move,
+   no app lifetime is admitted or kept, and FT8 presence is not held. It answers with the app
+   closed.
+2. **A run identifier,** the one value that `/v1/version`, `/v1/app/lifetime` and
+   `X-Sm-Daemon-Instance` already publish: the same in every answer from one run, generated
+   independently at every start, even when two starts read the same clock (question 2).
+3. **One coherent answer.** Each answer's generation and state describe one instant. A change's
+   place in order is reserved before it is admitted, under the same guard as its move, and the
+   move is published together with the change: in an answer's state, or in a file another reader
+   can see. An answer racing a change shows the state before it with the old generation, or the
+   state after it with the new one; an answer that overlaps a change not yet resolved waits for
+   it, or gives no idle answer. Once another reader can see the change, an answer begun then shows
+   the move. So two answers with the same run identifier and generation mean that no change of
+   criterion 4 began between them, even one that was over by the second answer. A published move
+   is never taken back. Work begun counts even if it then fails, and a change counts by what was
+   committed, not by the answer its caller got: a configuration save can commit and still answer
+   500. A change that does not happen moves nothing: a write rolled back (an enqueue whose session
+   join fails, `internal/qsoservice/submit.go:532-549`), a claim of no rows, a retry that re-arms
+   no row, an arm while armed, uncertain TX set while already uncertain, or an archive creation
+   that returns the one already made.
+4. **What moves the generation:**
+   - an app lifetime admitted;
+   - an upload row left `pending` in any archive, new or re-armed, by any path above, the re-arms
+     at start included (question 3);
+   - tune or FT8 keying begun, uncertain TX going from not set to set (question 3), or FT8 armed;
+   - work begun: each upload claimed for sending, counted alone from its claim until it is
+     finished or abandoned, its stamp hook included when one runs; each reconcile pass, two
+     overlapping passes counted apart; an SM Cloud adoption attempt, but not a check that finds
+     nothing eligible; an archive created or activated; a default-logbook change; first setup's
+     completing save, from before its first write; a logbook deleted;
+   - with the saved `evidence.sync` on: a slot accepted for capture, shown until it is written or
+     counted as loss (question 5); a new unsent and unquarantined row, a retention receipt or loss
+     record, a synced profile reopened for retry, or a loss interval opened in memory;
+   - changes made with no app admitted (question 4): a logbook created or edited, a binding
+     changed, a save that changes the saved configuration, or a contact logged, edited or deleted
+     that queues nothing.
+
+   Nothing else moves it: a reading, a decode, an app's exit, the loss of its FT8 stream, FT8
+   disarmed, an upload delivered, an offer timestamp, an acknowledgement, a quarantine alone, or
+   evidence with sync off. It starts again at each run; the run identifier tells runs apart. A
+   backup that overlaps the start of a reconcile pass or of an adoption attempt is rejected and
+   must be taken again.
+5. **The current state,** each item named: an app lifetime admitted or still held (after a failed
+   replacement the holder still blocks, though the caller reads `current: false`); keying;
+   uncertain TX; FT8 armed, the presence grace included; each kind of work in flight, with a count
+   where two can overlap; the saved `evidence.sync`; slots accepted and not yet written or counted
+   as loss, with no gap between the two; and a loss interval open in memory.
+6. **Answering holds nothing the daemon's work waits on.** A slow or stalled reader does not delay
+   keying or its stop, logging, uploads or evidence.
+
+**Tests:**
+- For each change in criterion 4, a barrier before its publication and one after. An answer is
+  started while the change is held, the barrier is released, and only then is the answer
+  collected, so an answer that waits can finish. It shows the state before with the old
+  generation, or the state after with the new one. Every change must advance the generation, and
+  only the state that change touches is compared: with the worker held, a re-arm changes nothing
+  in criterion 5, so its row is checked in the database by an independent reader. For an upload
+  row, pause before the commit and again once an independent reader sees the row. Include a
+  `pending` row whose retry state another enqueue resets (`api_context.go:3386-3398`) and a retry
+  that re-arms no row. An enqueue rolled back moves nothing, and no answer sees a move taken back.
+- Each change that does not happen (criterion 3) leaves the generation equal.
+- An app's exit, the loss of the armed lifetime's last FT8 stream (the grace begins) and a disarm
+  each leave the generation equal. Only the generation is compared, since the state changes. Exit
+  and stream loss are tested apart.
+- Two overlapping reconcile passes: the first ending leaves the second shown.
+- A claim of two rows, the first finishing with no stamp hook and the rest abandoned on
+  cancellation; and a stamp hook that panics. Each row is shown until it is finished or
+  abandoned, and released then; a row left unsent still blocks through its archive. A delivery is
+  tested apart from the stamp's enqueue (`worker.go:224-250,478-494,570-605`).
+- With the saved sync on, each accepted slot is shown with no gap until it is written or counted
+  as loss. Pause between the pending count's drop and the loss record, on a full queue and on a
+  panic before the write; test a write failure; and a panic after the write records no second
+  loss (`internal/evidence/service.go:573-584,1030-1068,1179-1193`). With sync off, evidence blocks
+  nothing.
+- The re-arms at start are tested below HTTP, since they run before the route serves.
+- A restart gives a new run identifier, which agrees with the three existing surfaces. Two
+  processes that read the same clock get different identifiers.
+- A reading leaves the working folder's tree as it was, the access log aside, and leaves the app
+  admission and FT8 presence as they were.
+- With valid credentials, the saved `evidence.sync` on and capture off, sync is reported on
+  (ADR 0105 test 3; codex-370 superseded codex-369's example).
+- A stalled reader: with the response writer held, each operation of criterion 6 is shown to go
+  on before it is released, with offline fixtures. Load alone cannot show order or no delay.
+
+**Questions for the operator (ruled 2026-12-22, each as Claude recommended; question 4 counts a
+contact that queues nothing, which Codex left to the Operator):**
+1. **The route's path.** Claude recommends `GET /v1/station/live-state`: it names what it reports,
+   not its first user, since decision 2 expects the app may use it later (ADR 0105, "may grow").
+   Codex supports it.
+2. **The run identifier.** Claude and Codex recommend keeping the one shared identifier,
+   `processInstance`, and making it random: "generated independently at every start, even with
+   identical clock readings" (Codex's wording). Random generation makes reuse unlikely, and the
+   test of two processes reading the same clock shows it does not hang on the clock alone. Its
+   users treat it as an opaque string and compare it for equality
+   (`desktop/src/admission.mjs:72-82`, `frontend/app/src/lib/api/restart.ts:56`,
+   `frontend/app/src/lib/config/archives.svelte.ts:510`), so its form can change.
+3. **Moves for a station already not quiet.** Re-arming a row that was not uploaded, and uncertain
+   TX set at connect with no keying (which can itself end a quiet station), change a station that
+   was already not quiet, or is no longer. Claude and Codex recommend counting each real
+   transition: a retry that re-arms rows moves it, one that re-arms none does not; uncertain TX
+   going from not set to set moves it, set again while set does not.
+4. **Changes made with no app admitted.** Settings, logbooks and contacts are written with no app
+   admitted (`app_admission.go:46-48`), so the app check does not catch them, and a backup copies
+   `config.json` and each database at different moments. Codex recommends that creating or editing
+   a logbook, changing a binding (`internal/archive/bindings.go:715-729`) and a save that changes
+   the saved configuration also move the generation. Its example (codex-395, an inferred
+   sequence): with no app admitted, `config.json` is copied holding QSL message A; a save sets B; a
+   contact logged in a logbook with no binding takes B (`handler_qso.go:261`) and queues nothing;
+   the archive is copied. The backup then holds a contact and a configuration that never existed
+   together. Codex asks the Operator also to decide whether a contact written that queues nothing
+   counts. Claude recommends counting all of these. ADR 0105 decision 2 would be amended to match
+   what is ruled.
+5. **Evidence waiting in memory.** Codex recommends, subject to this ruling, that a slot accepted
+   for capture with the saved sync on moves the generation and shows as work until it is written
+   or counted as loss, since a stalled writer could otherwise span both readings. Claude agrees.
+
 ## Questions for the operator (as asked; the rulings are above)
 
 1. **What is in a backup?** Required: `config.json` and every QSO archive. To rule: `evidence.db`

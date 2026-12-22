@@ -11,7 +11,7 @@ date: 2026-12-18
 questions were ruled the same day, as recommended. It chooses how to meet W-0033's criteria 1 to
 10, accepted 2026-12-17, and does not change them. The build begins in a later session, with
 slice 1. Amended three times on 2026-12-19: the lock and the journal of decision 6 (Amendments,
-below).**
+below). Amended a fourth time on 2026-12-22: the route of decision 2.**
 
 ## Context
 
@@ -55,7 +55,8 @@ shape it:
      running daemon (below), so the generation has no sync transition (corrected 2026-12-19,
      codex-370).
      The generation moves before the change is admitted, under the same lock, so a reading taken
-     after the change, or after the change reaches a file, sees it moved;
+     after the change, or after the change reaches a file, sees it moved (refined, and the list
+     widened, by the fourth amendment, below);
    - the current state: whether an app lifetime is admitted; keying, uncertain TX and an FT8 arm;
      work in flight (an upload being sent, a reconcile pass, an archive being created or
      activated, a default-logbook change); whether evidence sync is on; and whether a loss
@@ -403,6 +404,36 @@ recommendations"). Question 11 is as Codex recommended, which Claude supported (
   file after a lock call that fails as `ENOLCK` (W-0033 criterion 6). Apart from a kill between
   creating and locking (question 12), these are the only cases where a new lock file stays in a
   folder no one locked (codex-376).
+
+## Amendment (2026-12-22, fourth) — the live-state route
+
+The operator ruled W-0033's slice-2 questions 1 to 5 on 2026-12-22 ("go with your
+recommendations"), each as Claude recommended. Codex supported questions 1, 2, 3 and 5 and
+recommended most of question 4 (codex-394, codex-395). W-0033's slice 2 section holds the full
+criteria, which are not yet accepted.
+
+- **The route** (question 1) is `GET /v1/station/live-state`, with the operating credential.
+- **The run identifier** (question 2) stays the one value the daemon already publishes
+  (`processInstance`, `internal/api/handler_version.go:17`). It is generated independently at
+  every start, even with identical clock readings. Today it is made from the start time.
+- **Only real transitions move the generation** (question 3). A retry that re-arms rows moves it,
+  and one that re-arms none does not. Uncertain TX going from not set to set moves it, even at
+  connect with no keying, and setting it again while set does not.
+- **Changes made with no app admitted** (question 4) also move it: a logbook created or edited, a
+  binding changed, a save that changes the saved configuration, and a contact logged, edited or
+  deleted that queues nothing. Settings, logbooks and contacts are served with no app admitted
+  (`internal/api/app_admission.go:46-48`), and a backup copies `config.json` and each database at
+  different moments. Without these, a backup could hold a contact and a configuration that never
+  existed together (codex-395's example: a contact taking a QSL message saved after the
+  configuration was copied).
+- **Evidence waiting in memory** (question 5): with the saved sync on, a slot accepted for capture
+  moves the generation and counts as work until it is written or counted as loss.
+- **When the move is made** (codex-394, codex-395). Decision 2's "moves before the change is
+  admitted" is refined. A change's place in order is reserved before it is admitted, under the
+  same guard, and its move is published together with it. A change that does not happen, such as
+  a write rolled back, moves nothing. A reading that overlaps a change not yet resolved waits for
+  it or gives no idle answer. A published move is never taken back, and work begun counts even if
+  it then fails.
 
 ## Triggers to revisit
 
