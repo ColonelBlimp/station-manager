@@ -216,6 +216,13 @@ func newPRE2E(t *testing.T, existing bool) *prE2E {
 	e.log = filepath.Join(d.cfgSvc.WorkingDir(), e.cfg.Logging.RelLogFileDir)
 	e.cfgBytes, _ = os.ReadFile(e.cfgPath)
 	e.sumsBefore, _ = archive.ReadSummaries(e.sumsPath)
+	// The daemon above was built without main's station lock, so give both folders the lock
+	// files a station that has run before holds: the provisioning locks them and must leave
+	// them as they are, which keeps PE1's footprint strict (writeLockFiles).
+	if !filepath.IsAbs(e.cfg.DataDir) {
+		t.Fatalf("data_dir %q is not absolute", e.cfg.DataDir)
+	}
+	writeLockFiles(t, filepath.Dir(e.cfgPath), e.cfg.DataDir)
 	return e
 }
 
