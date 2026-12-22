@@ -18,6 +18,7 @@ import (
 	"github.com/ColonelBlimp/station-manager/internal/enums/upload/origin"
 	"github.com/ColonelBlimp/station-manager/internal/forwarding"
 	"github.com/ColonelBlimp/station-manager/internal/forwarding/smcloud"
+	"github.com/ColonelBlimp/station-manager/internal/stationlock"
 	"github.com/ColonelBlimp/station-manager/internal/types"
 	"github.com/ColonelBlimp/station-manager/internal/utils"
 )
@@ -165,6 +166,8 @@ type prE2E struct {
 	cfgPath, root, uFile, sumsPath, log string
 	cfgBytes                            []byte
 	sumsBefore                          archive.Summaries
+	locks                               []string   // the config folder's lock file, then the data folder's
+	kept                                []*os.File // open on the kept lock files; nil at a first use
 }
 
 // newPRE2E seeds the cloud and builds the stopped station: Home adopted at the
@@ -216,14 +219,61 @@ func newPRE2E(t *testing.T, existing bool) *prE2E {
 	e.log = filepath.Join(d.cfgSvc.WorkingDir(), e.cfg.Logging.RelLogFileDir)
 	e.cfgBytes, _ = os.ReadFile(e.cfgPath)
 	e.sumsBefore, _ = archive.ReadSummaries(e.sumsPath)
-	// The daemon above was built without main's station lock, so give both folders the lock
-	// files a station that has run before holds: the provisioning locks them and must leave
-	// them as they are, which keeps PE1's footprint strict (writeLockFiles).
-	if !filepath.IsAbs(e.cfg.DataDir) {
-		t.Fatalf("data_dir %q is not absolute", e.cfg.DataDir)
+	// The daemon above was built without main's station lock, so neither folder has a lock
+	// file yet: a case either leaves it so, a first use, or calls keepLockFiles.
+	if !filepath.IsAbs(e.cfg.DataDir) || e.cfg.DataDir == filepath.Dir(e.cfgPath) {
+		t.Fatalf("data_dir %q must be absolute and apart from config.json's folder", e.cfg.DataDir)
 	}
-	writeLockFiles(t, filepath.Dir(e.cfgPath), e.cfg.DataDir)
+	e.locks = []string{filepath.Join(filepath.Dir(e.cfgPath), stationlock.FileName), filepath.Join(e.cfg.DataDir, stationlock.FileName)}
 	return e
+}
+
+// keepLockFiles gives both folders the lock files a station that has run before holds, and
+// keeps each open, unlocked, so that checkLockFiles can tell the same file from a replacement.
+// ADR 0105's third amendment forbids replacing one, since a holder of the old file would not
+// exclude the new holder, and an empty 0600 replacement looks the same to prTree.
+func (e *prE2E) keepLockFiles(t *testing.T) {
+	t.Helper()
+	writeLockFiles(t, filepath.Dir(e.cfgPath), e.cfg.DataDir)
+	for _, p := range e.locks {
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		e.kept = append(e.kept, f)
+	}
+}
+
+// checkLockFiles is the lock files' part of PE1 (W-0033 slice 1). At a first use each folder
+// gains its lock file, regular, empty and 0600; kept lock files are the same files afterwards,
+// and prTree has compared their mode and contents. It returns after without the new lock files.
+func (e *prE2E) checkLockFiles(t *testing.T, before, after map[string]string) map[string]string {
+	t.Helper()
+	for i, p := range e.locks {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			t.Fatalf("lock file %s: %v", p, err)
+		}
+		if e.kept == nil {
+			if _, existed := before[p]; existed {
+				t.Fatalf("%s existed before a first use", p)
+			}
+			if !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 || fi.Size() != 0 {
+				t.Fatalf("the new lock file %s is %v, %d bytes; want a regular, empty 0600 file", p, fi.Mode(), fi.Size())
+			}
+			delete(after, p)
+			continue
+		}
+		ki, err := e.kept[i].Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(ki, fi) {
+			t.Fatalf("lock file %s was replaced; a holder of the old file would not exclude this run", p)
+		}
+	}
+	return after
 }
 
 func (e *prE2E) footprint(t *testing.T) map[string]string {
@@ -235,7 +285,7 @@ func (e *prE2E) footprint(t *testing.T) map[string]string {
 // U's file; it returns the config as the command left it.
 func (e *prE2E) checkFootprint(t *testing.T, treeBefore map[string]string) config.Config {
 	t.Helper()
-	prSameTree(t, "the provisioning's footprint", treeBefore, e.footprint(t))
+	prSameTree(t, "the provisioning's footprint", treeBefore, e.checkLockFiles(t, treeBefore, e.footprint(t)))
 	if _, err := os.Stat(e.uFile); err != nil {
 		t.Fatalf("U's file: %v", err)
 	}
@@ -440,9 +490,12 @@ func (e *prE2E) checkUnchanged(t *testing.T, d3 *daemon, lbs []types.Logbook, ma
 }
 
 func TestProvisionE2E_PE1_PE2_ProvisionThenPushBackUnchanged(t *testing.T) {
-	for _, existing := range []bool{false, true} {
-		t.Run(fmt.Sprintf("existing active entry %v", existing), func(t *testing.T) {
-			e := newPRE2E(t, existing)
+	for _, c := range []struct{ existing, firstUse bool }{{false, true}, {false, false}, {true, true}, {true, false}} {
+		t.Run(fmt.Sprintf("existing active entry %v, first lock use %v", c.existing, c.firstUse), func(t *testing.T) {
+			e := newPRE2E(t, c.existing)
+			if !c.firstUse {
+				e.keepLockFiles(t)
+			}
 			treeBefore := e.footprint(t)
 
 			code, stdout, stderr := prRun(t, "--config", e.cfgPath, "--archive", prArchive, "--default-logbook", prLBB)
