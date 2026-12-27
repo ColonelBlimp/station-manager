@@ -11,7 +11,8 @@ date: 2026-12-18
 questions were ruled the same day, as recommended. It chooses how to meet W-0033's criteria 1 to
 10, accepted 2026-12-17, and does not change them. The build begins in a later session, with
 slice 1. Amended three times on 2026-12-19: the lock and the journal of decision 6 (Amendments,
-below). Amended a fourth time on 2026-12-22: the route of decision 2.**
+below). Amended a fourth time on 2026-12-22, with one ruling added on 2026-12-27: the route of
+decision 2.**
 
 ## Context
 
@@ -410,7 +411,7 @@ recommendations"). Question 11 is as Codex recommended, which Claude supported (
 The operator ruled W-0033's slice-2 questions 1 to 5 on 2026-12-22 ("go with your
 recommendations"), each as Claude recommended. Codex supported questions 1, 2, 3 and 5 and
 recommended most of question 4 (codex-394, codex-395). W-0033's slice 2 section holds the full
-criteria, which are not yet accepted.
+criteria, which were not yet accepted then; the operator accepted them on 2026-12-27.
 
 - **The route** (question 1) is `GET /v1/station/live-state`, with the operating credential.
 - **The run identifier** (question 2) stays the one value the daemon already publishes
@@ -434,6 +435,14 @@ criteria, which are not yet accepted.
   a write rolled back, moves nothing. A reading that overlaps a change not yet resolved waits for
   it or gives no idle answer. A published move is never taken back, and work begun counts even if
   it then fails.
+- **The reads' own allowance** (question 6, ruled 2026-12-27, "go with your recommendations", as
+  Claude recommended; codex-398). Live-state reads have their own allowance of 2 at once, fixed in
+  the code, apart from ordinary requests and event subscribers. A read beyond it is refused with
+  `503 server_busy`, and no other request is affected. The general request limit refuses at once
+  without waiting (`internal/api/limits.go:56-66`). With `server.max_concurrent_requests` at 1, a
+  stalled read holding the only slot would otherwise refuse a contact, and no deadline on the read
+  could rescue it. A backup reads the route twice, one read after the other, so 2 serves one
+  backup and another started meanwhile.
 
 ## Triggers to revisit
 

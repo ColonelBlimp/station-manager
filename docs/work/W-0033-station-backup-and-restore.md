@@ -13,6 +13,8 @@ out of this item (Q8). No code then. ADR 0105, the mechanism, was accepted 2026-
 criteria (the data-folder lock) were drafted 2026-12-19, below; its five questions were ruled the
 same day, five more (codex-371, codex-373) and two more (codex-374) were ruled the same day, and the
 operator accepted the criteria as a whole on 2026-12-20. Slice 1 was built the same day (below).
+Slice 2's criteria (the daemon's live state) were drafted 2026-12-22; their six questions were
+ruled by 2026-12-27, and the operator accepted the criteria as a whole on 2026-12-27.
 **Outcome (draft):** the operator can take a backup of the whole station whenever the station is
 quiet (the app closed and nothing keyed; ruled 2026-12-17), and can restore it, on this computer or
 on a new install, so that Station Manager starts with every logbook, contact, setting, credential,
@@ -908,7 +910,7 @@ offline command and not `smd`):
     the file already locked and linking it into place was Claude's, not Codex's; Codex's
     recommendation was the ordering guarantee alone.
 
-## Slice 2: the daemon's live state (criteria drafted 2026-12-22; questions 1-5 ruled the same day)
+## Slice 2: the daemon's live state (drafted 2026-12-22; accepted 2026-12-27)
 
 ADR 0105 decision 2, build-order slice 2. These are Claude's draft criteria for the operator's
 ruling; no code has been written. Slice 2 builds the route alone: nothing reads it until slice 3,
@@ -918,8 +920,15 @@ corrected tests. Revised again after codex-395 (claude-834): the rollback rule k
 ordering reserved before the change; when a claimed upload and an evidence slot stop counting;
 the barrier test corrected; and question 4 widened to configuration and contacts. The operator
 ruled questions 1 to 5 the same day, each as Claude recommended ("go with your recommendations";
-claude-835), and ADR 0105 records them as a fourth amendment. The criteria as a whole are not yet
-accepted.
+claude-835), and ADR 0105 records them as a fourth amendment. Revised again after codex-397
+(claude-836): criterion 6 holds through the HTTP server's limits; tests for the start of evidence
+capture, the three barrier positions, and a stalled or abandoned read over HTTP. Revised again
+after codex-398 (claude-837): the barrier positions and the stalled-reader test clarified, and
+question 6 opened (the live-state reads' own allowance). The operator ruled question 6 the same
+day as Claude recommended, 2 at once, fixed in the code (claude-838); ADR 0105's fourth amendment
+records it. The operator accepted the criteria as a whole on 2026-12-27 ("accepted"), after
+Claude restated them in plain words and Codex closed its review (codex-399). No code had been
+written then.
 
 **Outcome:** a program of the operator's own user can ask the running daemon, without changing
 anything, for what only the daemon knows about whether the station is quiet. From two answers alone
@@ -989,7 +998,7 @@ work then shows, finishes, and a second reading sees the same counter and idle a
   but `GET /v1/healthz` needs it (`internal/api/operating_client.go:113`; `api-endpoints.md`,
   Conventions).
 
-**Criteria (draft):**
+**Criteria (accepted 2026-12-27):**
 1. **One read-only route,** `GET /v1/station/live-state` (question 1), with the operating
    credential, documented in `api-endpoints.md` in the same change. Reading it changes nothing:
    no station file is written (the ordinary access log line aside), the generation does not move,
@@ -1039,19 +1048,35 @@ work then shows, finishes, and a second reading sees the same counter and idle a
    uncertain TX; FT8 armed, the presence grace included; each kind of work in flight, with a count
    where two can overlap; the saved `evidence.sync`; slots accepted and not yet written or counted
    as loss, with no gap between the two; and a loss interval open in memory.
-6. **Answering holds nothing the daemon's work waits on.** A slow or stalled reader does not delay
-   keying or its stop, logging, uploads or evidence.
+6. **Answering holds nothing the daemon's work waits on.** A slow or stalled reader, or one
+   waiting on a change, does not delay or refuse keying or its stop, logging, uploads or evidence.
+   That holds through the HTTP server's own limits, even with `server.max_concurrent_requests` at
+   1, its smallest valid value (`internal/api/middleware.go:168-183`,
+   `internal/config/validate.go:149-166`). A reader that gives up releases what it held at once,
+   even while the change it waited on goes on. Live-state reads have their own allowance of 2 at
+   once, apart from ordinary requests and event subscribers. A read beyond it is refused with
+   `503 server_busy`, and no other request is affected (question 6).
 
 **Tests:**
-- For each change in criterion 4, a barrier before its publication and one after. An answer is
-  started while the change is held, the barrier is released, and only then is the answer
-  collected, so an answer that waits can finish. It shows the state before with the old
-  generation, or the state after with the new one. Every change must advance the generation, and
-  only the state that change touches is compared: with the worker held, a re-arm changes nothing
-  in criterion 5, so its row is checked in the database by an independent reader. For an upload
-  row, pause before the commit and again once an independent reader sees the row. Include a
+- For each change in criterion 4, three barrier positions. A read that answers while the change
+  is held has shown that it ran. A read that waits is shown parked at its point of observation
+  before the barrier is released (`testbarrier.Waiting`, which fails on an immediate answer,
+  `internal/testbarrier/testbarrier.go:188-219`). Starting a goroutine alone does not show
+  overlap.
+  - Before the change's place is reserved: the answer shows the state and generation from before
+    it. The station may already be busy: before a second reconcile pass begins, the first is
+    still shown.
+  - Reserved and not yet resolved: the answer waits, or at once declines to say idle. A waiting
+    answer is collected only after the release.
+  - Once an independent reader can see the change: the answer shows the new generation.
+
+  A rolled-back change is tested apart: it moves nothing, and no answer sees a move taken back.
+  Every change must advance the generation, and only the state it touches is compared: with the
+  worker held, a re-arm changes nothing in criterion 5, so its row is checked in the database by
+  an independent reader. An upload row takes all three positions: before its place is reserved,
+  reserved but before the commit, and once an independent reader sees the row. Include a
   `pending` row whose retry state another enqueue resets (`api_context.go:3386-3398`) and a retry
-  that re-arms no row. An enqueue rolled back moves nothing, and no answer sees a move taken back.
+  that re-arms no row.
 - Each change that does not happen (criterion 3) leaves the generation equal.
 - An app's exit, the loss of the armed lifetime's last FT8 stream (the grace begins) and a disarm
   each leave the generation equal. Only the generation is compared, since the state changes. Exit
@@ -1066,6 +1091,12 @@ work then shows, finishes, and a second reading sees the same counter and idle a
   panic before the write; test a write failure; and a panic after the write records no second
   loss (`internal/evidence/service.go:573-584,1030-1068,1179-1193`). With sync off, evidence blocks
   nothing.
+- The start of capture, with the saved sync on: the only producer is held just after its
+  admission to the writer lane, before the slot is stamped and counted
+  (`internal/lifecycle/supervisor.go:229-240`, `internal/evidence/service.go:550-571`; the
+  existing test hook fires later). An answer begun there never says idle. If it waits, stamping is
+  let finish and the slot held before its write; the next answer shows the slot and the
+  generation moved. A refused admission moves nothing and shows nothing.
 - The re-arms at start are tested below HTTP, since they run before the route serves.
 - A restart gives a new run identifier, which agrees with the three existing surfaces. Two
   processes that read the same clock get different identifiers.
@@ -1073,8 +1104,25 @@ work then shows, finishes, and a second reading sees the same counter and idle a
   admission and FT8 presence as they were.
 - With valid credentials, the saved `evidence.sync` on and capture off, sync is reported on
   (ADR 0105 test 3; codex-370 superseded codex-369's example).
-- A stalled reader: with the response writer held, each operation of criterion 6 is shown to go
-  on before it is released, with offline fixtures. Load alone cannot show order or no delay.
+- A stalled or waiting reader, through the HTTP server with `server.max_concurrent_requests` at
+  1.
+  - With the answer's response writer held, a contact submitted over HTTP that would otherwise
+    succeed commits before the writer is released.
+  - If the route waits on unresolved changes: while a read waits on a change that leaves a
+    contact free to commit, a contact submitted over HTTP commits. The read is then cancelled.
+    Before the change is resolved, the read's own allowance is reusable and no goroutine of it
+    still waits, as `internal/api/session_membership_wait_test.go:516-538` asserts for an
+    admission.
+  - Filling the live-state reads' allowance refuses only further live-state reads and leaves
+    ordinary requests their capacity (question 6). With both reads held, a third is refused with
+    `503 server_busy` while a contact still commits and an event subscriber still connects. One
+    read is then released: one replacement is admitted, and the next read is refused again. This
+    catches a leaked place and a place released twice (codex-399; the two existing limits are
+    separate, `internal/api/limits.go:19-32,59-92`).
+  - Starting TX, stopping it, and the background work (uploads, evidence) are shown to go on, with
+    offline fixtures.
+
+  Load alone cannot show order or no delay.
 
 **Questions for the operator (ruled 2026-12-22, each as Claude recommended; question 4 counts a
 contact that queues nothing, which Codex left to the Operator):**
@@ -1107,6 +1155,19 @@ contact that queues nothing, which Codex left to the Operator):**
 5. **Evidence waiting in memory.** Codex recommends, subject to this ruling, that a slot accepted
    for capture with the saved sync on moves the generation and shows as work until it is written
    or counted as loss, since a stalled writer could otherwise span both readings. Claude agrees.
+
+**Question 6 (codex-398; ruled 2026-12-27 as Claude recommended, "go with your
+recommendations"):**
+6. **The live-state reads' own allowance.** The request limit refuses at once, without waiting
+   (`internal/api/limits.go:56-66`, `middleware.go:168-183`). So with
+   `server.max_concurrent_requests` at 1, a read holding the only slot makes a contact submitted
+   meanwhile fail with `503 server_busy`, and no deadline on the read can rescue it. Codex
+   recommends a separate bounded allowance for live-state reads, apart from ordinary requests and
+   event subscribers; Claude agrees. Reads beyond it get `503 server_busy`, and other requests
+   are unaffected. The number is the Operator's. Claude recommends 2, fixed in the code rather
+   than a setting. A backup reads the route twice, one read after the other, so one backup needs
+   one place, and the second place serves a backup started while another is still reading. A
+   setting can follow if the app comes to read the route (ADR 0105, "may grow").
 
 ## Questions for the operator (as asked; the rulings are above)
 
