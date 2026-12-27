@@ -912,23 +912,28 @@ offline command and not `smd`):
 
 ## Slice 2: the daemon's live state (drafted 2026-12-22; accepted 2026-12-27)
 
-ADR 0105 decision 2, build-order slice 2. These are Claude's draft criteria for the operator's
-ruling; no code has been written. Slice 2 builds the route alone: nothing reads it until slice 3,
-`smd backup`. Revised the same day after codex-394 (claude-833): one coherent answer, first setup,
-SM Cloud adoption, overlapping work, app exit apart from stream loss, the evidence events, and
-corrected tests. Revised again after codex-395 (claude-834): the rollback rule kept, with the
-ordering reserved before the change; when a claimed upload and an evidence slot stop counting;
-the barrier test corrected; and question 4 widened to configuration and contacts. The operator
-ruled questions 1 to 5 the same day, each as Claude recommended ("go with your recommendations";
-claude-835), and ADR 0105 records them as a fourth amendment. Revised again after codex-397
-(claude-836): criterion 6 holds through the HTTP server's limits; tests for the start of evidence
-capture, the three barrier positions, and a stalled or abandoned read over HTTP. Revised again
-after codex-398 (claude-837): the barrier positions and the stalled-reader test clarified, and
-question 6 opened (the live-state reads' own allowance). The operator ruled question 6 the same
-day as Claude recommended, 2 at once, fixed in the code (claude-838); ADR 0105's fourth amendment
-records it. The operator accepted the criteria as a whole on 2026-12-27 ("accepted"), after
-Claude restated them in plain words and Codex closed its review (codex-399). No code had been
-written then.
+ADR 0105 decision 2, build-order slice 2. These were Claude's draft criteria for the operator's
+ruling. Slice 2 builds the route alone: nothing reads it until slice 3, `smd backup`. Revised the
+same day after codex-394 (claude-833): one coherent answer, first setup, SM Cloud adoption,
+overlapping work, app exit apart from stream loss, the evidence events, and corrected tests. Revised
+again after codex-395 (claude-834): the rollback rule kept, with the ordering reserved before the
+change; when a claimed upload and an evidence slot stop counting; the barrier test corrected; and
+question 4 widened to configuration and contacts. The operator ruled questions 1 to 5 the same day,
+each as Claude recommended ("go with your recommendations"; claude-835), and ADR 0105 records them
+as a fourth amendment. Revised again after codex-397 (claude-836): criterion 6 holds through the
+HTTP server's limits; tests for the start of evidence capture, the three barrier positions, and a
+stalled or abandoned read over HTTP. Revised again after codex-398 (claude-837): the barrier
+positions and the stalled-reader test clarified, and question 6 opened (the live-state reads' own
+allowance). The operator ruled question 6 the same day as Claude recommended, 2 at once, fixed in
+the code (claude-838); ADR 0105's fourth amendment records it. The operator accepted the criteria as
+a whole on 2026-12-27 ("accepted"), after Claude restated them in plain words and Codex closed its
+review (codex-399). No code had been written then.
+
+**Build, step 1** (2026-12-27, claude-843; the operator's "go with your recommendations"): the run
+identifier (criterion 2). `processInstance` is minted at start from the start time in base 36 and
+sixteen random bytes as base64url, so two starts at the same clock reading differ; the three
+surfaces agree across an admission; another run's marker is refused. `/v1/version`'s `instance`
+is documented in `api-endpoints.md`.
 
 **Outcome:** a program of the operator's own user can ask the running daemon, without changing
 anything, for what only the daemon knows about whether the station is quiet. From two answers alone

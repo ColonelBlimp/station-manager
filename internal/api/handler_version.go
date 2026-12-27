@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"net/http"
 	"runtime"
 	"strconv"
@@ -9,12 +11,32 @@ import (
 	"github.com/ColonelBlimp/station-manager/internal/buildinfo"
 )
 
-// processInstance is a marker minted ONCE per process (the daemon's start time in
-// base-36), exposed in /v1/version. A restart mints a new one, so a client can
-// tell the freshly-respawned daemon from the still-shutting-down old process even
-// if a poll lands on the old one over a reused keep-alive connection — it waits for
-// the instance to CHANGE, not merely for any 200 (codex 85997b79 P2).
-var processInstance = strconv.FormatInt(time.Now().UnixNano(), 36)
+// processInstance identifies this run of the daemon: minted ONCE per process, at start,
+// and published as `instance` in /v1/version, as `daemon_instance` in /v1/app/lifetime and
+// in the X-Sm-Daemon-Instance header on credentialed responses from the app listener. A
+// restart mints a new one, so a client can tell the freshly-respawned daemon from the
+// still-shutting-down old process even if a poll lands on the old one over a reused
+// keep-alive connection — it waits for the instance to CHANGE, not merely for any 200
+// (codex 85997b79 P2). It is also the run identifier of ADR 0105 decision 2 (fourth
+// amendment; W-0033 slice 2, criterion 2): two live-state readings that differ in it span
+// a restart. Clients compare it for equality only.
+var processInstance = mintProcessInstance(time.Now())
+
+// processInstanceRandomBytes is the random part of a run identifier: 128 bits, so two
+// starts sharing one is extremely unlikely.
+const processInstanceRandomBytes = 16
+
+// mintProcessInstance makes one run's identifier: the start time in base 36, which shows
+// when the run began, then sixteen random bytes as base64url. The random part, generated
+// independently at every start, makes reuse extremely unlikely, even when two starts read
+// the same clock; an identifier made from the clock alone repeated then.
+func mintProcessInstance(start time.Time) string {
+	var b [processInstanceRandomBytes]byte
+	// crypto/rand.Read never returns an error and always fills b: it ends the program
+	// if the operating system's source fails (Go 1.24 and later).
+	_, _ = rand.Read(b[:])
+	return strconv.FormatInt(start.UnixNano(), 36) + "." + base64.RawURLEncoding.EncodeToString(b[:])
+}
 
 // handleVersion returns daemon-build, Go-runtime, and schema-migration
 // version info. Diagnostic endpoint: lets operators confirm which

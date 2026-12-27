@@ -178,17 +178,37 @@ func TestAppAdmission_AStaleAdmitIsRefusedAndMayReadAgain(t *testing.T) {
 	}
 }
 
-// A marker from another daemon process is stale whatever the generation.
+// A marker from another daemon process is stale whatever the generation. The other run's
+// marker is a real one, minted as a start mints it and given this run's start time, as a
+// start at the same clock reading would have; so a check of the time alone would pass it.
+// It is sent with this run's valid generation by a lifetime that is not current (a current
+// one returns before the marker is checked). It is refused and changes nothing; the same
+// admit with this run's marker then succeeds.
 func TestAppAdmission_AnotherProcessMarkerIsStale(t *testing.T) {
 	l := startChecked(t)
 	_, c := l.clients(t)
 	read := l.readAdmission(t, c, lifeA)
-	read.Instance = "an-earlier-process"
-	if status, code := l.admit(t, c, lifeA, read); status != http.StatusConflict || code != "app_admission_stale" {
-		t.Fatalf("an admit carrying another process's marker: %d %s; want 409 app_admission_stale", status, code)
+	clock, _, okThis := strings.Cut(read.Instance, ".")
+	_, random, okOther := strings.Cut(mintProcessInstance(time.Now()), ".")
+	if !okThis || !okOther {
+		t.Fatalf("this run's marker %q is not a start time and a random part", read.Instance)
 	}
-	if st := l.readAdmission(t, c, lifeA); st.Current || st.Generation != 0 {
-		t.Fatalf("a stale admit took effect: %+v", st)
+	stale := read
+	stale.Instance = clock + "." + random
+	if stale.Instance == read.Instance {
+		t.Fatalf("another run's marker %q equals this run's", stale.Instance)
+	}
+	if status, code := l.admit(t, c, lifeA, stale); status != http.StatusConflict || code != "app_admission_stale" {
+		t.Fatalf("an admit carrying another run's marker: %d %s; want 409 app_admission_stale", status, code)
+	}
+	if st := l.readAdmission(t, c, lifeA); st.Current || st.Generation != read.Generation || st.Instance != read.Instance {
+		t.Fatalf("a stale admit took effect: %+v; want %+v", st, read)
+	}
+	if status, code := l.admit(t, c, lifeA, read); status != http.StatusOK {
+		t.Fatalf("the same admit with this run's marker: %d %s", status, code)
+	}
+	if st := l.readAdmission(t, c, lifeA); !st.Current || st.Generation != read.Generation+1 || st.Instance != read.Instance {
+		t.Fatalf("after the admit with this run's marker: %+v; want current at generation %d", st, read.Generation+1)
 	}
 }
 
