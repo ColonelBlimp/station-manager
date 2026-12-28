@@ -467,10 +467,13 @@ func TestLiveState_TheHoldersExitClearsTheAppHeld(t *testing.T) {
 // baseline is taken before B's admission, so B's own move is proved too, and not inherited
 // from A's "app held" (codex-412).
 func TestLiveState_ALateExitOfAReplacedAppClearsNothing(t *testing.T) {
+	// B reads itself current as the desktop does: held, and its scopes not stopped
+	// (appAdmission.read); whom the admission holds alone would miss stopped scopes
+	// (codex-413).
 	stillCurrent := func(t *testing.T, b *liveBed) {
 		t.Helper()
-		if cur := b.srv.admission.currentForTest(); cur != lifeB {
-			t.Fatalf("after A's late exit the current lifetime is %q; want B's", cur)
+		if st := b.readAdmission(t, b.c, lifeB); !st.Current {
+			t.Fatalf("after A's late exit B does not read itself current (%+v); want current", st)
 		}
 	}
 	t.Run("its session empty", func(t *testing.T) {
