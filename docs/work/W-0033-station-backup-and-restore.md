@@ -933,7 +933,75 @@ review (codex-399). No code had been written then.
 identifier (criterion 2). `processInstance` is minted at start from the start time in base 36 and
 sixteen random bytes as base64url, so two starts at the same clock reading differ; the three
 surfaces agree across an admission; another run's marker is refused. `/v1/version`'s `instance`
-is documented in `api-endpoints.md`.
+is documented in `api-endpoints.md`. A tighter suffix check followed (`8d8e74da`, codex-402).
+
+**Step 2 design** (proposed 2026-12-28, claude-848; revised after codex-405 and codex-406;
+approved by the operator the same day with questions 7 and 8, "go with your recommendations",
+claude-851): the generation and its guard, alone, in a new package
+`internal/livestate` that imports only the standard library, so the bridge, FT8, the forwarders,
+evidence and the API can each use it without crossing a package boundary.
+- *Writers lock; readers load.* A mutex orders the writers only. Each transition (reserve,
+  commit, abandon, move, settle) builds a new immutable snapshot (the generation, the state of
+  criterion 5 and the count of reserved changes) and publishes it through an `atomic.Pointer`,
+  as `internal/ft8/profile_claim.go:69-79,198-201` publishes the FT8 profile. A reading is one
+  load and never takes the mutex, so a stalled or descheduled reader holds nothing a writer waits
+  on (criterion 6), and an answer's generation and state come from one snapshot (criterion 3). No
+  I/O and no call back into an owner happens under the writers' lock.
+- *Reserve* publishes an unresolved snapshot before the change is admitted. The change then
+  either *commits*, which moves the generation by one, applies its change to the state and
+  releases the reservation in one snapshot, or is *abandoned*, which releases it with no move and
+  no state change. A change whose effect reaches a file, such as an upload row, reserves before
+  its transaction begins and commits after the transaction commits.
+- *Move* is a reservation and a commit in one snapshot, for a change seen only through the state
+  (keying begun, FT8 armed), made when its owner admits it, under the owner's own lock.
+- *Settle* changes the state without moving the generation: an app's exit, a disarm, keying
+  ended, work finished (criterion 4's "nothing else moves it").
+- Work in flight is counted by kind. A start is a move that adds one, and returns a release that
+  settles it; a second release, or a second commit or abandon of one reservation, panics.
+- *Read* never waits. With no reservation held it gives the generation and the state. With any
+  held it says unresolved: no generation and no idle verdict, and any state it shows is
+  diagnostic only. Between a file becoming visible (after `tx.Commit()`,
+  `internal/qsoservice/submit.go:547-551`, or a configuration rename before its folder is synced,
+  `internal/config/config.go:921-931`) and the tracker's commit, a reading is unresolved: it
+  refuses to give a usable reading, and every resolved reading begun after the file was visible
+  shows the move (question 7). With overlapping reservations, codex-404's two conditions hold
+  together.
+- A reservation never released keeps every reading unresolved: a missed release refuses
+  backups, never passes one. Each mover's failure paths release it.
+- *Order of the remaining steps* (question 8): the moves are connected (step 3) before the route
+  is served (step 4), so the route never reports a resolved idle while a producer is unconnected.
+
+Tests, in the package and under the race detector:
+- A committed reservation: readings while it is held are unresolved; afterwards the generation
+  is one more and the state carries the change, in the same answer.
+- An abandoned one: unresolved while held; afterwards generation and state as before.
+- The overlap (codex-402, codex-404): A reserves; B reserves and commits; a reading is unresolved,
+  with no generation; A is abandoned; the next reading has moved once, for B, with B's state only.
+- Two commits that overlap (codex-406): A reserves; B commits a change to another field; A then
+  commits. The final reading shows both changes and two moves, so A cannot overwrite B with a
+  state saved when it reserved.
+- A move changes generation and state together; a settle changes the state alone; a second
+  release, commit or abandon panics.
+- A reader held after its load while a move and a settle complete: its snapshot is unchanged,
+  and a fresh reading shows both (codex-405). A writer is not delayed by a reader so held.
+- Coherence under load: goroutines reserve, commit, abandon, move and settle while others read.
+  Every resolved answer's generation equals a count each move adds to the state, and generations
+  never go back.
+
+Cases for step 3, with offline fixtures (codex-405): a batch claim turns one reservation into
+work for each claimed row, released one by one, with no idle gap and no move for a claim of no
+rows (`internal/forwarding/worker/worker.go:224-250`); an evidence slot is covered without a gap
+until it is written or counted as loss (`internal/evidence/service.go:579-583`); a failed key
+attempt is covered from keying through the defensive unkey to confirmed idle or uncertainty
+(`internal/bridge/tune.go:198-235`, `ft8tx.go:164-210`), paused after each path clears its active
+flag, with both the direct confirmation and the entry into uncertainty; and a file-visible
+change is paused between visibility and the tracker's commit, an independent observer sees the
+file, a reading is unresolved, and after the commit a reading shows the new generation.
+
+**Build, step 2** (2026-12-28, claude-851): `internal/livestate`, the tracker as designed above,
+with the tests listed and one more: a change whose state edit panics changes nothing, and a
+commit that panics leaves its reservation held until its owner abandons it. Nothing in the daemon
+uses it yet; step 3 connects the moves.
 
 **Outcome:** a program of the operator's own user can ask the running daemon, without changing
 anything, for what only the daemon knows about whether the station is quiet. From two answers alone
@@ -1013,19 +1081,20 @@ work then shows, finishes, and a second reading sees the same counter and idle a
    `X-Sm-Daemon-Instance` already publish: the same in every answer from one run, generated
    independently at every start, even when two starts read the same clock (question 2).
 3. **One coherent answer.** Each answer's generation and state describe one instant. A change's
-   place in order is reserved before it is admitted, under the same guard as its move, and the
-   move is published together with the change: in an answer's state, or in a file another reader
-   can see. An answer racing a change shows the state before it with the old generation, or the
-   state after it with the new one; an answer that overlaps a change not yet resolved waits for
-   it, or gives no idle answer. Once another reader can see the change, an answer begun then shows
-   the move. So two answers with the same run identifier and generation mean that no change of
-   criterion 4 began between them, even one that was over by the second answer. A published move
-   is never taken back. Work begun counts even if it then fails, and a change counts by what was
+   place in order is reserved before it is admitted, under the same guard as its move, and the move
+   is published together with the change: in an answer's state, or in a file another reader can see.
+   An answer racing a change shows the state before it with the old generation, or the state after
+   it with the new one; an answer that overlaps a change not yet resolved waits for it, or gives no
+   idle answer. Once another reader can see the change, an answer begun then shows the move, or is
+   unresolved: it gives no generation and no idle verdict, a refusal to give a usable reading
+   (question 7). So two answers with the same run identifier and generation mean that no change of
+   criterion 4 began between them, even one that was over by the second answer. A published move is
+   never taken back. Work begun counts even if it then fails, and a change counts by what was
    committed, not by the answer its caller got: a configuration save can commit and still answer
    500. A change that does not happen moves nothing: a write rolled back (an enqueue whose session
-   join fails, `internal/qsoservice/submit.go:532-549`), a claim of no rows, a retry that re-arms
-   no row, an arm while armed, uncertain TX set while already uncertain, or an archive creation
-   that returns the one already made.
+   join fails, `internal/qsoservice/submit.go:532-549`), a claim of no rows, a retry that re-arms no
+   row, an arm while armed, uncertain TX set while already uncertain, or an archive creation that
+   returns the one already made.
 4. **What moves the generation:**
    - an app lifetime admitted;
    - an upload row left `pending` in any archive, new or re-armed, by any path above, the re-arms
@@ -1073,7 +1142,8 @@ work then shows, finishes, and a second reading sees the same counter and idle a
     still shown.
   - Reserved and not yet resolved: the answer waits, or at once declines to say idle. A waiting
     answer is collected only after the release.
-  - Once an independent reader can see the change: the answer shows the new generation.
+  - Once an independent reader can see the change: a resolved answer shows the new generation; an
+    unresolved one gives none (question 7).
 
   A rolled-back change is tested apart: it moves nothing, and no answer sees a move taken back.
   Every change must advance the generation, and only the state it touches is compared: with the
@@ -1173,6 +1243,20 @@ recommendations"):**
    than a setting. A backup reads the route twice, one read after the other, so one backup needs
    one place, and the second place serves a backup started while another is still reading. A
    setting can follow if the app comes to read the route (ADR 0105, "may grow").
+
+**Questions 7 and 8 (codex-405, step 2 design; ruled 2026-12-28, both as recommended, "go with
+your recommendations"):**
+7. **A reading in the moment after a file becomes visible.** Between a change's file becoming
+   visible to another reader (a committed transaction, a renamed configuration) and the tracker
+   recording its move, a reading cannot give the new generation without waiting. Criterion 3
+   says an answer begun once the change is visible shows the move. Codex recommends, and Claude
+   agrees, that an unresolved answer there counts as a refusal to give a usable reading: no
+   generation, no idle verdict, any state shown diagnostic only; and every resolved answer begun
+   after visibility includes the move. The backup treats unresolved as not quiet; how it retries
+   is slice 3's question.
+8. **The order of the remaining steps.** Claude recommends connecting the moves (step 3) before
+   serving the route (step 4), so that the route never reports a resolved idle while a producer
+   is not yet connected (codex-405).
 
 ## Questions for the operator (as asked; the rulings are above)
 

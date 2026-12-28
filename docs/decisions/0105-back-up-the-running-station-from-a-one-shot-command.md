@@ -11,8 +11,8 @@ date: 2026-12-18
 questions were ruled the same day, as recommended. It chooses how to meet W-0033's criteria 1 to
 10, accepted 2026-12-17, and does not change them. The build begins in a later session, with
 slice 1. Amended three times on 2026-12-19: the lock and the journal of decision 6 (Amendments,
-below). Amended a fourth time on 2026-12-22, with one ruling added on 2026-12-27: the route of
-decision 2.**
+below). Amended a fourth time on 2026-12-22, with rulings added on 2026-12-27 and 2026-12-28: the
+route of decision 2.**
 
 ## Context
 
@@ -443,6 +443,15 @@ criteria, which were not yet accepted then; the operator accepted them on 2026-1
   stalled read holding the only slot would otherwise refuse a contact, and no deadline on the read
   could rescue it. A backup reads the route twice, one read after the other, so 2 serves one
   backup and another started meanwhile.
+- **An unresolved reading, and the order of the build** (questions 7 and 8, ruled 2026-12-28, "go
+  with your recommendations", as Codex and Claude recommended; codex-405, codex-406). A reading
+  never waits. While any change's place is reserved it is unresolved: it gives no generation and
+  no idle verdict, and so it cannot qualify either end of a backup. That includes the moment
+  after a change's file is visible to another reader (a committed transaction, a renamed
+  configuration) and before the move is recorded; every resolved reading begun after the file was
+  visible shows the move. Readers take no lock the daemon's writers take: each change publishes
+  a fresh, immutable reading. The parts of the daemon that move the generation are connected
+  before the route is served, so the route never reports a resolved idle while one is not.
 
 ## Triggers to revisit
 
