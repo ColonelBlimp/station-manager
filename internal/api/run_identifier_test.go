@@ -88,7 +88,10 @@ func TestRunIdentifier_TwoProcessesAtTheSameClockReadingDiffer(t *testing.T) {
 	}
 	_, firstRandom, _ := strings.Cut(first.initialized, ".")
 	_, secondRandom, _ := strings.Cut(second.initialized, ".")
-	if firstRandom == "" || firstRandom == secondRandom {
+	if firstRandom == "" || secondRandom == "" {
+		t.Fatalf("a process was initialized without a random part: %q, %q", first.initialized, second.initialized)
+	}
+	if firstRandom == secondRandom {
 		t.Fatalf("two processes were initialized with the same random part %q (%q, %q)", firstRandom, first.initialized, second.initialized)
 	}
 }
