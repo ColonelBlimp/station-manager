@@ -161,6 +161,21 @@ func TestTracker_ResolvingTwicePanics(t *testing.T) {
 	generation(t, "after the refused second resolutions", tr.Read())
 }
 
+// A copy of a change shares its one resolution (the clean-room review of 8f700e43): abandoning a
+// change and then a copy of it is a second resolution and panics, so another change still
+// reserved keeps readings unresolved.
+func TestTracker_ACopyOfAChangeSharesItsResolution(t *testing.T) {
+	tr := New()
+	a := tr.Reserve()
+	duplicate := *a
+	b := tr.Reserve()
+	a.Abandon()
+	mustPanic(t, "abandoning a copy of an abandoned change", "resolved twice", duplicate.Abandon)
+	unresolved(t, "with B still reserved", tr.Read())
+	b.Abandon()
+	generation(t, "after B's abandon", tr.Read())
+}
+
 // A change whose state edit panics changes nothing: a move neither moves nor edits; a commit
 // leaves its reservation held, so readings stay unresolved, until its owner abandons it.
 func TestTracker_APanickingChangeChangesNothing(t *testing.T) {

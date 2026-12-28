@@ -121,8 +121,15 @@ func (t *Tracker) appliedLocked(apply func(*State)) State {
 
 // Change is a change whose place is reserved. It is resolved exactly once, by Commit or Abandon;
 // a second resolution is a bug and panics. A change never resolved keeps every reading unresolved,
-// so a missed release refuses a backup and never passes one.
+// so a missed release refuses a backup and never passes one. Its copies share its one reservation,
+// so resolving a change and then a copy of it is a second resolution too (the clean-room review of
+// 8f700e43).
 type Change struct {
+	r *reservation
+}
+
+// reservation is the one record behind a change and all its copies.
+type reservation struct {
 	t        *Tracker
 	resolved bool // guarded by t.mu
 }
@@ -135,13 +142,13 @@ func (t *Tracker) Reserve() *Change {
 	defer t.mu.Unlock()
 	t.reserved++
 	t.publishLocked()
-	return &Change{t: t}
+	return &Change{r: &reservation{t: t}}
 }
 
 // Commit records that the change happened: it moves the generation by one, applies apply's change
 // to the state (nil for none) and releases the reservation, in one snapshot.
 func (c *Change) Commit(apply func(*State)) {
-	t := c.t
+	t := c.r.t
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	next := t.appliedLocked(apply)
@@ -154,20 +161,20 @@ func (c *Change) Commit(apply func(*State)) {
 // Abandon records that the change did not happen: it releases the reservation, moving nothing and
 // changing nothing.
 func (c *Change) Abandon() {
-	t := c.t
+	t := c.r.t
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	c.resolveLocked()
 	t.publishLocked()
 }
 
-// resolveLocked releases the reservation once. The caller holds c.t.mu.
+// resolveLocked releases the reservation once. The caller holds the tracker's mu.
 func (c *Change) resolveLocked() {
-	if c.resolved {
+	if c.r.resolved {
 		panic("livestate: a change was resolved twice")
 	}
-	c.resolved = true
-	c.t.reserved--
+	c.r.resolved = true
+	c.r.t.reserved--
 }
 
 // Move records a change seen only through the state (keying begun, FT8 armed): a reservation and
