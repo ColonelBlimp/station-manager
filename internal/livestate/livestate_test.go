@@ -277,6 +277,13 @@ func TestTracker_CoherenceUnderLoad(t *testing.T) {
 		})
 	}
 	started.Wait()
+	// The readers are stopped and joined on every way out, a failed checkpoint included, so none
+	// is left spinning after the test ends (the clean-room review of 5e882f89).
+	stopReaders := sync.OnceFunc(func() {
+		close(stop)
+		reading.Wait()
+	})
+	defer stopReaders()
 	batch := func() {
 		var writing sync.WaitGroup
 		for w := range writers {
@@ -304,8 +311,7 @@ func TestTracker_CoherenceUnderLoad(t *testing.T) {
 		t.Fatalf("between the batches: generation %d, count %d; want %d for both", g, r.State.EvidenceSlots, perBatch)
 	}
 	batch()
-	close(stop)
-	reading.Wait()
+	stopReaders()
 	close(failures)
 	for f := range failures {
 		t.Fatal(f)
