@@ -996,7 +996,12 @@ attempt is covered from keying through the defensive unkey to confirmed idle or 
 (`internal/bridge/tune.go:198-235`, `ft8tx.go:164-210`), paused after each path clears its active
 flag, with both the direct confirmation and the entry into uncertainty; and a file-visible
 change is paused between visibility and the tracker's commit, an independent observer sees the
-file, a reading is unresolved, and after the commit a reading shows the new generation.
+file, a reading is unresolved, and after the commit a reading shows the new generation. Once a
+change's file is visible, every way out records the move, never an abandon: a failure or panic
+injected after visibility and before the tracker's commit leaves an independent reader unresolved
+until the move is recorded, then shows the advance; this includes a configuration rename whose
+folder sync then fails, which answers `DurabilityUncertain` with the new file already live
+(`internal/config/config.go:921-931`; codex-407).
 
 **Build, step 2** (2026-12-28, claude-851): `internal/livestate`, the tracker as designed above,
 with the tests listed and one more: a change whose state edit panics changes nothing, and a

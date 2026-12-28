@@ -235,58 +235,75 @@ func TestTracker_AReadingDoesNotWaitForTheWriters(t *testing.T) {
 
 // Coherence under load: goroutines reserve, commit, abandon, move and settle while others read.
 // Every move adds one to a count in the state, so in every resolved reading the generation equals
-// that count; and no reader sees the generation go back.
+// that count; and no reader sees the generation go back. The readers have all read before the
+// writers start, and between two batches of writes, with every reservation closed, a reading must
+// be resolved at the known generation and count (codex-407): so the test cannot pass on its final
+// reading alone.
 func TestTracker_CoherenceUnderLoad(t *testing.T) {
 	tr := New()
 	count := func(s *State) { s.EvidenceSlots++ }
 	const writers, readers, rounds = 8, 4, 2000
-	var writing sync.WaitGroup
-	for w := range writers {
-		writing.Go(func() {
-			for i := range rounds {
-				switch (w + i) % 4 {
-				case 0:
-					tr.Move(count)
-				case 1:
-					tr.Reserve().Commit(count)
-				case 2:
-					tr.Reserve().Abandon()
-				case 3:
-					tr.Settle(func(s *State) { s.Keying = !s.Keying })
-				}
-			}
-		})
-	}
 	stop := make(chan struct{})
 	failures := make(chan string, readers)
-	var reading sync.WaitGroup
+	var started, reading sync.WaitGroup
+	started.Add(readers)
 	for range readers {
 		reading.Go(func() {
 			var last uint64
+			first := true
 			for {
+				r := tr.Read()
+				if first {
+					started.Done()
+					first = false
+				}
+				if g, ok := r.Generation(); ok {
+					if g != uint64(r.State.EvidenceSlots) {
+						failures <- "a resolved reading's generation does not match its state"
+						return
+					}
+					if g < last {
+						failures <- "a reader saw the generation go back"
+						return
+					}
+					last = g
+				}
 				select {
 				case <-stop:
 					return
 				default:
 				}
-				r := tr.Read()
-				g, ok := r.Generation()
-				if !ok {
-					continue
-				}
-				if g != uint64(r.State.EvidenceSlots) {
-					failures <- "a resolved reading's generation does not match its state"
-					return
-				}
-				if g < last {
-					failures <- "a reader saw the generation go back"
-					return
-				}
-				last = g
 			}
 		})
 	}
-	writing.Wait()
+	started.Wait()
+	batch := func() {
+		var writing sync.WaitGroup
+		for w := range writers {
+			writing.Go(func() {
+				for i := range rounds {
+					switch (w + i) % 4 {
+					case 0:
+						tr.Move(count)
+					case 1:
+						tr.Reserve().Commit(count)
+					case 2:
+						tr.Reserve().Abandon()
+					case 3:
+						tr.Settle(func(s *State) { s.Keying = !s.Keying })
+					}
+				}
+			})
+		}
+		writing.Wait()
+	}
+	perBatch := uint64(writers * rounds / 2)
+	batch()
+	if r := tr.Read(); generation(t, "between the batches", r) != perBatch || r.State.EvidenceSlots != int(perBatch) {
+		g, _ := r.Generation()
+		t.Fatalf("between the batches: generation %d, count %d; want %d for both", g, r.State.EvidenceSlots, perBatch)
+	}
+	batch()
 	close(stop)
 	reading.Wait()
 	close(failures)
@@ -294,8 +311,7 @@ func TestTracker_CoherenceUnderLoad(t *testing.T) {
 		t.Fatal(f)
 	}
 	r := tr.Read()
-	want := uint64(writers * rounds / 2)
-	if g := generation(t, "the final reading", r); g != want || r.State.EvidenceSlots != int(want) {
-		t.Fatalf("the final reading: generation %d, count %d; want %d for both", g, r.State.EvidenceSlots, want)
+	if g := generation(t, "the final reading", r); g != 2*perBatch || r.State.EvidenceSlots != int(2*perBatch) {
+		t.Fatalf("the final reading: generation %d, count %d; want %d for both", g, r.State.EvidenceSlots, 2*perBatch)
 	}
 }
