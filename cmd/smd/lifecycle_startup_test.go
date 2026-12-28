@@ -31,6 +31,7 @@ import (
 	"github.com/ColonelBlimp/station-manager/internal/ft8"
 	"github.com/ColonelBlimp/station-manager/internal/iocdi"
 	"github.com/ColonelBlimp/station-manager/internal/lifecycle/orchestrator"
+	"github.com/ColonelBlimp/station-manager/internal/livestate"
 	"github.com/ColonelBlimp/station-manager/internal/logging"
 	"github.com/ColonelBlimp/station-manager/internal/qsoservice"
 	"github.com/ColonelBlimp/station-manager/internal/types"
@@ -98,6 +99,8 @@ func buildOrchestratedDaemon(t *testing.T, cfgSvc *config.Service, cfg config.Co
 	}
 	must(container.RegisterInstance(types.ConfigServiceName, cfgSvc))
 	must(container.RegisterInstance(events.ServiceName, hub))
+	live := livestate.New()
+	must(container.RegisterInstance(livestate.ServiceName, live))
 	must(container.Register(types.LoggingServiceName, reflect.TypeFor[*logging.Service]()))
 	must(container.Register(types.SqliteServiceName, reflect.TypeFor[*sqlite.Service]()))
 	must(container.Register(types.ReferenceDBServiceName, reflect.TypeFor[*sqlite.Service]()))
@@ -137,6 +140,7 @@ func buildOrchestratedDaemon(t *testing.T, cfgSvc *config.Service, cfg config.Co
 		cfgPath:      cfgPath,
 		logger:       logger,
 		hub:          hub,
+		live:         live,
 		db:           db,
 		refDB:        refDB,
 		qso:          qso,
@@ -187,6 +191,21 @@ func TestLifecycle_EnrichmentIsSingleInstanceSharedByHttp(t *testing.T) {
 	if d.server.Enrichment() != d.enrich {
 		t.Errorf("http composes a DIFFERENT enrichment instance (%p) than the graph built (%p); "+
 			"both consumers must share the one instance", d.server.Enrichment(), d.enrich)
+	}
+}
+
+// The HTTP server reports to the daemon's one live state (W-0033 slice 2), not to one of its own,
+// and not to none: an admission it serves moves the tracker the rest of the daemon reports to.
+func TestLifecycle_TheServerReportsToTheDaemonsLiveState(t *testing.T) {
+	d, orch := newOrchestratedDaemon(t, nil)
+	if err := orch.Start(d.workerCtx); err != nil {
+		t.Fatalf("orchestrated start failed: %v", err)
+	}
+	if d.live == nil || d.server == nil {
+		t.Fatalf("live state %p, server %p; want both built", d.live, d.server)
+	}
+	if got := d.server.LiveState(); got != d.live {
+		t.Fatalf("the server reports to live state %p; want the daemon's, %p", got, d.live)
 	}
 }
 

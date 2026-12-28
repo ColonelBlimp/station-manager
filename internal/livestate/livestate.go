@@ -9,6 +9,11 @@ import (
 	"sync/atomic"
 )
 
+// ServiceName is the DI bean ID under which the daemon's one *Tracker is registered (via
+// iocdi.RegisterInstance). It is made once for the process, not for each build of the daemon:
+// the run identifier is the process's, so a second build must not start the generation again.
+const ServiceName = "livestate"
+
 // Work is a kind of work in flight (W-0033 slice 2, criteria 4 and 5).
 type Work int
 

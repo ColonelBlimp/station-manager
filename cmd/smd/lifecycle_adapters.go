@@ -48,6 +48,7 @@ import (
 	"github.com/ColonelBlimp/station-manager/internal/inhibit"
 	"github.com/ColonelBlimp/station-manager/internal/iocdi"
 	"github.com/ColonelBlimp/station-manager/internal/lifecycle/orchestrator"
+	"github.com/ColonelBlimp/station-manager/internal/livestate"
 	"github.com/ColonelBlimp/station-manager/internal/logging"
 	"github.com/ColonelBlimp/station-manager/internal/lookup"
 	"github.com/ColonelBlimp/station-manager/internal/lookup/refresher"
@@ -72,8 +73,9 @@ type daemon struct {
 	// Beans resolved after Wire().
 	logger *logging.Service
 	hub    *events.Hub
-	db     *sqlite.Service // log database
-	refDB  *sqlite.Service // enrichment-cache database (reference.db)
+	live   *livestate.Tracker // the station's live state, one for the process (run)
+	db     *sqlite.Service    // log database
+	refDB  *sqlite.Service    // enrichment-cache database (reference.db)
 	qso    *qsoservice.Service
 
 	// DB paths derived once the log-DB node initialises (its Initialize sets DatabaseConfig.Path).
@@ -1174,6 +1176,7 @@ func (d *daemon) initHTTP() error {
 	const op errors.Op = "smd.initHTTP"
 	d.server = api.New(d.cfg, buildinfo.Version, d.cfgSvc, d.qso, d.db, d.logger, d.hub, d.enrich, d.mailer, d.bridge, d.ft8)
 	d.server.SetEvidence(d.evidence)
+	d.server.SetLiveState(d.live)
 	// The archive guard compares requests with the archive this generation has
 	// OPEN — the file's own identity, adopted before this node — never the
 	// catalogue's selectors. Unreadable here means the file cannot be proven,

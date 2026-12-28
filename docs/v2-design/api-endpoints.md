@@ -148,7 +148,9 @@ can close a session before the HTTP server is up (an archive arrived at, or an e
 default; W-0029 part 3); nothing can be listening then and no event is published for it. It carries no session detail: a consumer reads
 `GET /v1/operating-session`. The stream replays nothing, so a consumer also reads on
 connecting and on reconnecting, and compares generations only within the archive the event
-names. A transition that was rolled back, or changed nothing, publishes nothing.
+names. A transition that was rolled back, or changed nothing, publishes nothing. The session
+opened by the admission of a new app lifetime is announced once that admission is complete: the
+lifetime is current and FT8's scopes are published (W-0033 slice 2).
 
 **Event identity (AW-1).** The `qso.*` (`qso.stored`/`qso.updated`/`qso.deleted`) and
 `forward.*` (`forward.succeeded`/`forward.failed`) payloads on `/v1/events` carry

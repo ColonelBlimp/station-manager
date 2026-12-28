@@ -33,6 +33,7 @@ import (
 	"github.com/ColonelBlimp/station-manager/internal/forwarding/qrzcq"   // registers "qrzcq" forwarder + 90-second pacing via init(); main also sets qrzcq.UserAgent below
 	"github.com/ColonelBlimp/station-manager/internal/forwarding/smcloud" // registers "smcloud" forwarder (ADR 0040 backup client) via init(); main also sets smcloud.UserAgent below
 	"github.com/ColonelBlimp/station-manager/internal/lifecycle/orchestrator"
+	"github.com/ColonelBlimp/station-manager/internal/livestate"
 	// The test-only "stub" forwarder is registered ONLY in dev builds (-tags dev,
 	// see forwarder_stub_dev.go) — never in a release binary, so a production
 	// config can't select type:"stub" and get fake "uploaded" status without
@@ -294,8 +295,9 @@ func run() error {
 	// failure it rolls back every advanced node and returns; run() must NOT fall through into the
 	// legacy teardown — the rollback already owns it (operator ruling, phase 3a). A failed pending
 	// candidate gets one more generation, on the last-known-good archive (startGenerations).
+	live := livestate.New()
 	d, orch, err := startGenerations(cfgSvc, paths, func(p archive.Paths) (*daemon, *orchestrator.Orchestrator, error) {
-		return buildDaemon(cfgSvc, cfgPath, firstRunPath, startupChanges, p)
+		return buildDaemon(cfgSvc, cfgPath, firstRunPath, startupChanges, p, live)
 	})
 	if err != nil {
 		logStartupFailure(err) // pre-logger, or the rollback closed the logger; mirror to smd.log
@@ -1023,8 +1025,14 @@ func (k ft8Keyer) TxReady() bool                                { return k.b.TxR
 // selects. Services are not re-startable after a rollback (the logging service
 // is once-initialised by design), so a start that must fall back to another
 // archive builds everything again rather than re-driving a rolled-back graph.
+// The one exception is `live`, the station's live state (W-0033 slice 2): run
+// makes it once for the process and hands it to every build, a second build
+// after a rolled-back first included, so its generation never starts again
+// under the one run identifier (api.processInstance). No build that has served
+// is rolled back (only adoption starts after HTTP, and its start does not
+// fail), so no app admission is left behind in it (codex-412).
 func buildDaemon(cfgSvc *config.Service, cfgPath, firstRunPath string, startupChanges []config.FieldChange,
-	paths archive.Paths) (*daemon, *orchestrator.Orchestrator, error) {
+	paths archive.Paths, live *livestate.Tracker) (*daemon, *orchestrator.Orchestrator, error) {
 	const op errors.Op = "smd.buildDaemon"
 	cfg := cfgSvc.Snapshot()
 	var err error
@@ -1041,6 +1049,9 @@ func buildDaemon(cfgSvc *config.Service, cfgPath, firstRunPath string, startupCh
 	}
 	if err = container.RegisterInstance(events.ServiceName, hub); err != nil {
 		return nil, nil, errors.New(op).WithErr(err).WithMsg("register event hub")
+	}
+	if err = container.RegisterInstance(livestate.ServiceName, live); err != nil {
+		return nil, nil, errors.New(op).WithErr(err).WithMsg("register live state")
 	}
 	if err = container.Register(logging.ServiceName, reflect.TypeFor[*logging.Service]()); err != nil {
 		return nil, nil, errors.New(op).WithErr(err).WithMsg("register logging service")
@@ -1116,6 +1127,7 @@ func buildDaemon(cfgSvc *config.Service, cfgPath, firstRunPath string, startupCh
 		startupChanges: startupChanges,
 		logger:         loggerSvc,
 		hub:            hub,
+		live:           live,
 		db:             dbSvc,
 		refDB:          refDbSvc,
 		paths:          paths,

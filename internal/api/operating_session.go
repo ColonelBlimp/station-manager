@@ -10,6 +10,7 @@ import (
 	"github.com/ColonelBlimp/station-manager/internal/database/sqlite"
 	"github.com/ColonelBlimp/station-manager/internal/errors"
 	"github.com/ColonelBlimp/station-manager/internal/events"
+	"github.com/ColonelBlimp/station-manager/internal/livestate"
 	"github.com/ColonelBlimp/station-manager/internal/qsoservice"
 )
 
@@ -57,14 +58,22 @@ func (ss serverSessions) exitRecorded(lifetime string) (bool, error) {
 }
 
 // start runs the start step for a lifetime the admission is about to make
-// current. It does not follow the request's context: an admission the client
-// gave up on must not be left half done.
-func (ss serverSessions) start(lifetime string) error {
-	outcome, err := ss.open(lifetime)
-	if err == nil && outcome == sqlite.SessionRetired {
-		return errLifetimeRetired
+// current, and returns the announcement of what it changed for the caller to
+// make: an admission makes it once the lifetime is current and counted
+// (app_admission.go; codex-410). A step that finds the lifetime retired
+// announces at once, as before. It does not follow the request's context: an
+// admission the client gave up on must not be left half done.
+func (ss serverSessions) start(lifetime string) (announce func(), err error) {
+	st, outcome, err := ss.s.db.OpenOperatingSessionWithContext(context.Background(), lifetime, ss.s.sessionNow())
+	if err != nil {
+		return func() {}, err
 	}
-	return err
+	announce = func() { ss.s.publishSessionChange(st) }
+	if outcome == sqlite.SessionRetired {
+		announce()
+		return func() {}, errLifetimeRetired
+	}
+	return announce, nil
 }
 
 // open is the session's start step, with what it did; an advance of the
@@ -546,8 +555,12 @@ func (s *Server) exitCurrent(ctx context.Context, a *appAdmission, lifetime stri
 	// Nobody holds from here, and that is published before the exit's seal on
 	// live entry is released (W-0029 part 5, D1): a contact admitted after the
 	// release opens a session held by nobody, never one for a lifetime that
-	// has gone.
+	// has gone. The live state no longer counts an app held; an exit moves
+	// nothing (W-0033 slice 2, criterion 4). Only this, the held lifetime's
+	// confirmed exit, clears it: a replaced app's late exit leaves its
+	// replacement held (codex-410).
 	a.setCurrent("")
+	a.settle(func(st *livestate.State) { st.AppHeld = false })
 	a.stopped = false
 	if s.exitSeal != nil {
 		s.exitSeal.Release()
@@ -628,11 +641,14 @@ func (p *SwitchSession) Failed() {
 	if a.current == "" || a.stopped {
 		return
 	}
-	if err := a.startSession(a.current); err != nil {
+	announce, err := a.startSession(a.current)
+	if err != nil {
 		for _, sc := range a.scopes {
 			sc.RetireOperating()
 		}
 		a.stopped = true
 		s.logger.ErrorWith().Err(err).Msg("operating session: no session could be opened after a failed archive switch; the app's next admission opens it")
+		return
 	}
+	announce()
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/ColonelBlimp/station-manager/internal/errors"
 	"github.com/ColonelBlimp/station-manager/internal/ft8"
+	"github.com/ColonelBlimp/station-manager/internal/livestate"
 )
 
 // App admission (W-0027 C4a; ADR 0102 ruling 6; ADR 0100 §3, App lifetimes).
@@ -149,8 +150,9 @@ var (
 type admissionSessions interface {
 	// exitRecorded is whether the served archive records the lifetime's exit.
 	exitRecorded(lifetime string) (bool, error)
-	// start is the session's start step for a lifetime about to be current.
-	start(lifetime string) error
+	// start is the session's start step for a lifetime about to be current. It
+	// returns the announcement of what the step changed, for the caller to make.
+	start(lifetime string) (announce func(), err error)
 }
 
 // appAdmission is the one current lifetime and the order of its replacements. mu is held
@@ -179,6 +181,10 @@ type appAdmission struct {
 	// one function that connects it): then no admission waits.
 	awaitEarned func()
 
+	// live is the station's live state (W-0033 slice 2; internal/livestate), set
+	// once by Server.SetLiveState; nil when nothing reports to one.
+	live *livestate.Tracker
+
 	// published is the generation as last published, for the response header. It is read
 	// without mu, so a request is never held up behind a replacement that is stopping a
 	// scope.
@@ -190,6 +196,23 @@ type appAdmission struct {
 	// (the one order: this, a scope's gate, the live-entry gate, the file), and
 	// only setCurrent writes it, so the two never differ once mu is released.
 	holder atomic.Pointer[string]
+}
+
+// SetLiveState gives the server the station's live state (W-0033 slice 2), for
+// the admission to report to. It takes the admission's order, so it is ordered
+// with every admission and exit.
+func (s *Server) SetLiveState(t *livestate.Tracker) {
+	s.admission.mu.Lock()
+	defer s.admission.mu.Unlock()
+	s.admission.live = t
+}
+
+// LiveState returns the live state the server reports to. Test-support for the
+// daemon's check that its HTTP server reports to the one tracker the process made.
+func (s *Server) LiveState() *livestate.Tracker {
+	s.admission.mu.Lock()
+	defer s.admission.mu.Unlock()
+	return s.admission.live
 }
 
 // setCurrent makes a lifetime, or with "" nobody, the one the admission holds,
@@ -326,6 +349,21 @@ func (a *appAdmission) admit(lifetime, instance string, generation uint64) (uint
 	if instance != processInstance || generation != a.generation {
 		return a.generation, errAdmissionStale
 	}
+	// The admission takes its place in the station's live state before anything is
+	// stopped (W-0033 slice 2, criterion 3): from here a reading is unresolved until the
+	// admission has moved the generation or been given up. Every failure below returns
+	// before the holder is set, and gives the place up. The move is recorded as soon as
+	// the holder is set, before the scopes are published or the session's event is sent,
+	// so a failure in either comes after it (codex-410). Between the session's commit and
+	// the holder only assignments run; a session row with no admission behind it is not
+	// a change criterion 4 counts.
+	change := a.reserve()
+	counted := false
+	defer func() {
+		if !counted {
+			change.abandon()
+		}
+	}()
 	// Seal and stop every scope before anything is published: between the two no
 	// lifetime is current, so the old one cannot arm again and the new one not early.
 	for _, sc := range a.scopes {
@@ -335,9 +373,10 @@ func (a *appAdmission) admit(lifetime, instance string, generation uint64) (uint
 	// cannot be read or written the lifetime is not admitted: nothing below
 	// happens, and the scopes stay stopped until an admission succeeds.
 	a.stopped = true
+	announce := func() {}
 	if readErr == nil {
 		a.awaitBeforeStart()
-		readErr = a.startSession(lifetime)
+		announce, readErr = a.startSession(lifetime)
 	}
 	if readErr != nil {
 		return a.generation, readErr
@@ -347,12 +386,50 @@ func (a *appAdmission) admit(lifetime, instance string, generation uint64) (uint
 		a.retire(a.current)
 	}
 	a.setCurrent(lifetime)
+	change.commit(func(s *livestate.State) { s.AppHeld = true })
+	counted = true
 	a.generation++
 	a.published.Store(a.generation)
 	for _, sc := range a.scopes {
 		sc.PublishOperating(lifetime)
 	}
+	// The session's event, last: no subscriber needs it before the scopes are published
+	// (the frontend reads the session again, under this order; FT8's publication arms
+	// nothing), and a failure in it must come after the admission is counted (codex-410,
+	// codex-411).
+	announce()
 	return a.generation, nil
+}
+
+// liveChange is an admission's place in the station's live state; with no tracker
+// connected it is nothing.
+type liveChange struct{ c *livestate.Change }
+
+// reserve takes an admission's place in the live state. The caller holds mu.
+func (a *appAdmission) reserve() liveChange {
+	if a.live == nil {
+		return liveChange{}
+	}
+	return liveChange{a.live.Reserve()}
+}
+
+func (l liveChange) commit(apply func(*livestate.State)) {
+	if l.c != nil {
+		l.c.Commit(apply)
+	}
+}
+
+func (l liveChange) abandon() {
+	if l.c != nil {
+		l.c.Abandon()
+	}
+}
+
+// settle changes the live state without moving its generation. The caller holds mu.
+func (a *appAdmission) settle(apply func(*livestate.State)) {
+	if a.live != nil {
+		a.live.Settle(apply)
+	}
 }
 
 // retire records in memory that a lifetime never comes back to this process.
@@ -373,9 +450,11 @@ func (a *appAdmission) complete(lifetime string) error {
 		return nil
 	}
 	a.awaitBeforeStart()
-	if err := a.startSession(lifetime); err != nil {
+	announce, err := a.startSession(lifetime)
+	if err != nil {
 		return err
 	}
+	announce()
 	a.stopped = false
 	for _, sc := range a.scopes {
 		sc.PublishOperating(lifetime)
@@ -426,17 +505,17 @@ func (a *appAdmission) awaitBeforeStart() {
 // switch it does nothing: the lifetime is admitted, by the order ruled on
 // 2026-11-20, and given no session (W-0029 part 3, G1). The start after the
 // restart, or the switch's own failure (SwitchSession.Failed), opens one.
-func (a *appAdmission) startSession(lifetime string) error {
+func (a *appAdmission) startSession(lifetime string) (announce func(), err error) {
 	if a.sessions == nil || a.closing {
-		return nil
+		return func() {}, nil
 	}
-	if err := a.sessions.start(lifetime); err != nil {
+	if announce, err = a.sessions.start(lifetime); err != nil {
 		if stderr.Is(err, errLifetimeRetired) {
-			return err
+			return func() {}, err
 		}
-		return stderr.Join(errSessionUnavailable, err)
+		return func() {}, stderr.Join(errSessionUnavailable, err)
 	}
-	return nil
+	return announce, nil
 }
 
 // observe runs fn with the admission's order held and the lifetime that is

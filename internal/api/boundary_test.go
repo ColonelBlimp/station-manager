@@ -74,7 +74,14 @@ var frozenInternalImports = map[string]struct{}{
 	"internal/fsperm":   {},
 	"internal/ft8":      {},
 	"internal/hardware": {},
-	"internal/logging":  {},
+	// Added 2026-12-28 with intent (W-0033 slice 2; ADR 0105 decision 2, fourth
+	// amendment). The app admission reports its moves to the station's live state,
+	// and the read-only live-state route (slice 2, step 4) answers from it. A LEAF:
+	// it imports only the standard library, so it adds no transitive breadth. A port
+	// would re-declare the tracker's few methods for its one implementation; the
+	// daemon's one tracker is handed in by SetLiveState, and with none nothing reports.
+	"internal/livestate": {},
+	"internal/logging":   {},
 	// Added 2026-08-03 with intent (ADR 0062). GET /v1/lookup-types serves the
 	// enrichment-provider descriptors, exactly as GET /v1/forwarder-types serves
 	// forwarder ones from internal/forwarding — which this package has always

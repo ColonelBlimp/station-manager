@@ -1001,12 +1001,50 @@ change's file is visible, every way out records the move, never an abandon: a fa
 injected after visibility and before the tracker's commit leaves an independent reader unresolved
 until the move is recorded, then shows the advance; this includes a configuration rename whose
 folder sync then fails, which answers `DurabilityUncertain` with the new file already live
-(`internal/config/config.go:921-931`; codex-407).
+(`internal/config/config.go:921-931`; codex-407). For a configuration change that moves the
+generation, a failed rename (the new file never live) moves nothing, and a successful rename
+followed by a failed folder sync moves it once (codex-408).
+
+**Step 3: the producers' order and the first** (approved 2026-12-28, "go with your recommendations";
+claude-856 to claude-860, codex-408 to codex-411). Each group is connected and tested before the
+next; the route is served only after the last (question 8).
+1. App admission, with one tracker made once for the process, in `run()`, and handed to each
+   build of the daemon and to the API. A first build's workers start before its promotion, which
+   can fail and roll that build back for a second one; the run identifier is the process's, so
+   one tracker keeps the generation from starting again within a run. No build that has served
+   is rolled back: only adoption starts after HTTP, and its start does not fail (codex-412).
+2. Configuration saves with no app admitted.
+3. Logbooks, bindings and contacts changed with no app admitted, and upload rows left pending,
+   the re-arms at start included. A binding can be saved and its call still fail
+   (`internal/archive/bindings.go:379-382`).
+4. Work in flight: upload claims, reconcile passes, adoption, archive creation or activation,
+   default-logbook changes, first setup, logbook deletion.
+5. Evidence with saved sync on.
+6. Keying, uncertain TX and FT8 armed, last: they touch the FT8 TX invariants.
+
+App admission: an admission takes its place once its retired, exited and stale checks pass, before
+the scopes are stopped. It moves the generation once, with the app held, right after the new
+holder is set; the scopes are then published and only then is the session's event sent, so a
+failure in that event comes after the move. A failed exit-record read or a failed start abandons
+it. A repeat, and a repair through `complete`, move nothing; a failed replacement leaves the
+holder held. Only the held lifetime's exit clears "app held", without a move; a late exit of a
+replaced app, answered 200 or 409, clears nothing. An archive switch that fails after a successful
+close reopens the session for the holder with its event, as before, and moves nothing.
 
 **Build, step 2** (2026-12-28, claude-851): `internal/livestate`, the tracker as designed above,
 with the tests listed and one more: a change whose state edit panics changes nothing, and a
-commit that panics leaves its reservation held until its owner abandons it. Nothing in the daemon
-uses it yet; step 3 connects the moves.
+commit that panics leaves its reservation held. In that test nothing outside the tracker has
+changed, so its owner abandons it; a producer whose change is already visible must instead record
+the move, exactly once (codex-408). Nothing in the daemon uses it yet; step 3 connects the moves.
+
+**Build, step 3, group 1** (2026-12-28, claude-861): app admission, as approved above.
+`run()` makes the one tracker. Each build registers it as `livestate` and hands it to the API by
+`Server.SetLiveState`; with none set, nothing reports. The session's start step returns its
+`operating_session.changed` for the caller to send: an admission sends it last; a repair, and an
+archive switch that fails after a successful close, send it at once, as before. `internal/livestate` is added to the
+API's frozen imports with its reason (ADR 0043). Tests: `internal/api/app_admission_livestate_test.go`
+(the moves, the positions, the event's order, a failed event, the exits, the failed switch, and
+each start step announced once) and `TestLifecycle_TheServerReportsToTheDaemonsLiveState`.
 
 **Outcome:** a program of the operator's own user can ask the running daemon, without changing
 anything, for what only the daemon knows about whether the station is quiet. From two answers alone
