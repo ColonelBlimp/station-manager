@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/ColonelBlimp/station-manager/internal/livestate"
@@ -115,6 +116,13 @@ func (s *Service) persistLocked(next Config) (Durability, error) {
 // fileHolds reports whether the file at path holds exactly data. A file that cannot be read does
 // not.
 func fileHolds(fs fsOps, path string, data []byte) bool {
-	old, err := fs.ReadPrefix(path, int64(len(data))+1)
+	f, err := fs.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }() // read-only: a close error loses nothing
+	// One byte past the save's own tells a longer file from an equal one; nothing more is read,
+	// whatever the file's size (the clean-room review of 06f166a8).
+	old, err := io.ReadAll(io.LimitReader(f, int64(len(data))+1))
 	return err == nil && bytes.Equal(old, data)
 }

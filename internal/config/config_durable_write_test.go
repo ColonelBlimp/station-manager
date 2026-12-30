@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,11 +42,11 @@ func (s *stepFS) log() []string {
 
 func (s *stepFS) Stat(name string) (os.FileInfo, error) { return s.real.Stat(name) }
 
-func (s *stepFS) ReadPrefix(name string, n int64) ([]byte, error) {
+func (s *stepFS) Open(name string) (io.ReadCloser, error) {
 	if err := s.note("read"); err != nil {
 		return nil, err
 	}
-	return s.real.ReadPrefix(name, n)
+	return s.real.Open(name)
 }
 
 func (s *stepFS) CreateTemp(dir, pattern string) (fsFile, error) {

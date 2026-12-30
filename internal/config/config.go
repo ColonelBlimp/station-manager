@@ -819,9 +819,9 @@ type fsFile interface {
 // helper alone — not a general abstraction.
 type fsOps interface {
 	Stat(name string) (os.FileInfo, error)
-	// ReadPrefix reads at most n bytes of the named file: enough to tell whether it holds given
-	// bytes, without reading a file of any size into memory.
-	ReadPrefix(name string, n int64) ([]byte, error)
+	// Open opens the named file for reading. Its caller bounds what it reads (fileHolds), so a
+	// file of any size is never read into memory.
+	Open(name string) (io.ReadCloser, error)
 	CreateTemp(dir, pattern string) (fsFile, error)
 	Rename(oldpath, newpath string) error
 	SyncDir(dir string) error
@@ -838,13 +838,12 @@ func (osFS) CreateTemp(dir, pattern string) (fsFile, error) { return os.CreateTe
 func (osFS) Rename(oldpath, newpath string) error           { return os.Rename(oldpath, newpath) }
 func (osFS) Remove(name string) error                       { return os.Remove(name) }
 
-func (osFS) ReadPrefix(name string, n int64) ([]byte, error) {
+func (osFS) Open(name string) (io.ReadCloser, error) {
 	f, err := os.Open(name)
 	if err != nil {
-		return nil, err
+		return nil, err // a plain nil, never a nil *os.File inside the interface
 	}
-	defer func() { _ = f.Close() }() // read-only: a close error loses nothing
-	return io.ReadAll(io.LimitReader(f, n))
+	return f, nil
 }
 
 func (osFS) SyncDir(dir string) error {

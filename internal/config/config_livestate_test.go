@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,11 +42,11 @@ type liveFS struct {
 	real        fsOps
 	hook        func(step string)
 	failAt      string
-	readErr     error // ReadPrefix's answer, for a file that cannot be read
+	readErr     error // Open's answer, for a file that cannot be read
 	tempStatErr error // Stat's answer for a temp file, for a rename whose outcome is unknown
 	mu          sync.Mutex
 	reads       int
-	largestRead int // the most bytes one ReadPrefix returned
+	consumed    int // the bytes the real file's reads returned to the comparison
 }
 
 func (f *liveFS) at(step string) {
@@ -69,7 +69,7 @@ func (f *liveFS) Stat(name string) (os.FileInfo, error) {
 	return f.real.Stat(name)
 }
 
-func (f *liveFS) ReadPrefix(name string, n int64) ([]byte, error) {
+func (f *liveFS) Open(name string) (io.ReadCloser, error) {
 	f.mu.Lock()
 	f.reads++
 	f.mu.Unlock()
@@ -77,11 +77,27 @@ func (f *liveFS) ReadPrefix(name string, n int64) ([]byte, error) {
 	if f.readErr != nil {
 		return nil, f.readErr
 	}
-	b, err := f.real.ReadPrefix(name, n)
-	f.mu.Lock()
-	f.largestRead = max(f.largestRead, len(b))
-	f.mu.Unlock()
-	return b, err
+	r, err := f.real.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &countedFile{ReadCloser: r, fs: f}, nil
+}
+
+// countedFile counts the bytes the real file's reads return, so a test sees what the comparison
+// consumed, not only what it kept: a whole read cut down to a prefix keeps the same bytes
+// (codex-423, codex-424).
+type countedFile struct {
+	io.ReadCloser
+	fs *liveFS
+}
+
+func (c *countedFile) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	c.fs.mu.Lock()
+	c.fs.consumed += n
+	c.fs.mu.Unlock()
+	return n, err
 }
 
 func (f *liveFS) readCount() int {
@@ -531,11 +547,11 @@ func TestLiveState_LS7_UnreadableFilesAndNoTracker(t *testing.T) {
 	})
 }
 
-// The comparison before a save reads at most one byte more than the save writes, so a config.json
-// replaced by a file of any size cannot make a save read it into memory under the lock (the
-// clean-room review of 06f166a8). The bytes the process read show what the read consumed, which
-// the slice it returned cannot: a whole read cut down to a prefix returns the same slice
-// (codex-423). A longer file still differs, so the save moves once.
+// The comparison before a save reads exactly one byte more than the save writes from a longer
+// file, so a config.json replaced by a file of any size cannot make a save read it into memory
+// under the lock (the clean-room review of 06f166a8). The count is taken from the real file's
+// reads, which shows what the comparison consumed, not only what it kept (codex-423, codex-424).
+// A longer file still differs, so the save moves once.
 func TestLiveState_LS8_TheComparisonReadsABoundedPrefix(t *testing.T) {
 	fs := &liveFS{real: osFS{}}
 	svc, tr := liveService(t, fs)
@@ -545,34 +561,14 @@ func TestLiveState_LS8_TheComparisonReadsABoundedPrefix(t *testing.T) {
 	// A sparse tail makes the file far larger than any save, without using the disk space.
 	require.NoError(t, os.Truncate(svc.Path, 64<<20))
 
-	before := processBytesRead(t)
 	_, err = svc.Update(liveNoop)
-	consumed := processBytesRead(t) - before
 	require.NoError(t, err)
-	require.Less(t, consumed, int64(1<<20), "the save read a short prefix of the 64 MiB file, not the file")
 	fs.mu.Lock()
-	largest := fs.largestRead
+	consumed := fs.consumed
 	fs.mu.Unlock()
-	require.LessOrEqual(t, largest, len(data)+1, "the comparison reads at most one byte more than the save writes")
+	require.Equal(t, len(data)+1, consumed, "the comparison read exactly one byte more than the save writes")
 	require.Equal(t, g+1, liveGen(t, tr), "a longer file is a change: the save moves once")
 	after, err := os.ReadFile(svc.Path)
 	require.NoError(t, err)
 	require.Equal(t, data, after, "the save replaced the long file")
-}
-
-// processBytesRead is how many bytes this process has read through read system calls: rchar in
-// Linux's /proc/self/io, summed over all its threads. The hosted runner is Linux.
-func processBytesRead(t *testing.T) int64 {
-	t.Helper()
-	b, err := os.ReadFile("/proc/self/io")
-	require.NoError(t, err, "measuring what a read consumed needs Linux's /proc/self/io")
-	for _, line := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(line, "rchar: "); ok {
-			n, err := strconv.ParseInt(v, 10, 64)
-			require.NoError(t, err)
-			return n
-		}
-	}
-	t.Fatal("/proc/self/io has no rchar line")
-	return 0
 }
