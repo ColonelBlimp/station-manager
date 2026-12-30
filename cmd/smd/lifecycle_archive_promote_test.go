@@ -14,7 +14,9 @@ import (
 	"github.com/ColonelBlimp/station-manager/internal/archive"
 	"github.com/ColonelBlimp/station-manager/internal/config"
 	"github.com/ColonelBlimp/station-manager/internal/forwarding/stub"
+	"github.com/ColonelBlimp/station-manager/internal/iocdi"
 	"github.com/ColonelBlimp/station-manager/internal/lifecycle/orchestrator"
+	"github.com/ColonelBlimp/station-manager/internal/livestate"
 	"github.com/ColonelBlimp/station-manager/internal/types"
 )
 
@@ -65,11 +67,13 @@ func newPromoteFixture(t *testing.T, mut func(*config.Config)) *promoteFixture {
 }
 
 // build is the test generationBuilder: one fresh daemon per call on the
-// selection startGenerations chose, exactly as run()'s builder does.
+// selection startGenerations chose, exactly as run()'s builder does, all on
+// the one live-state tracker run() makes for the process.
 func (f *promoteFixture) build(t *testing.T) generationBuilder {
+	live := livestate.New()
 	return func(p archive.Paths) (*daemon, *orchestrator.Orchestrator, error) {
 		f.builds++
-		d, orch := buildOrchestratedDaemon(t, f.cfgSvc, f.cfgSvc.Snapshot())
+		d, orch := buildOrchestratedDaemonLive(t, f.cfgSvc, f.cfgSvc.Snapshot(), live)
 		d.paths = p
 		return d, orch, nil
 	}
@@ -158,6 +162,55 @@ func TestLifecycle_CandidateThatCannotOpenFallsBackToLastKnownGood(t *testing.T)
 		if e == nil || e.LastActivationError != archive.FailIdentityMismatch {
 			t.Fatalf("%s: Contest entry = %+v, want the stable code %q on the entry (never the error chain)", name, e, archive.FailIdentityMismatch)
 		}
+	}
+}
+
+// W-0033 slice 2, step 3, group 2: a fallback's two builds report to one
+// tracker, as run()'s do, so the activation failure recorded in config.json
+// between them (recordActivationFailure) moves the survivor's generation.
+func TestLifecycle_AFallbackKeepsOneLiveStateAcrossItsBuilds(t *testing.T) {
+	f := newPromoteFixture(t, nil)
+	raw, err := sql.Open("sqlite", "file:"+f.contest.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE archive_metadata SET archive_uuid = '019fd5c5-efcc-7193-be4f-1fee532ee3ff'`); err != nil {
+		t.Fatalf("relabel candidate: %v", err)
+	}
+	_ = raw.Close()
+	type registered struct {
+		live *livestate.Tracker
+		gen  uint64
+	}
+	var builds []registered
+	afterRegisterForTest = func(t *testing.T, c *iocdi.Container, _ *orchestrator.Orchestrator) {
+		t.Helper()
+		live, err := iocdi.ResolveAs[*livestate.Tracker](c, livestate.ServiceName)
+		if err != nil {
+			t.Fatalf("resolve live state: %v", err)
+		}
+		g, ok := live.Read().Generation()
+		if !ok {
+			t.Fatal("live state unresolved at a build's registration")
+		}
+		builds = append(builds, registered{live, g})
+	}
+	t.Cleanup(func() { afterRegisterForTest = nil })
+
+	d, _, err := startGenerations(f.cfgSvc, f.effective(t), f.build(t))
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if len(builds) != 2 {
+		t.Fatalf("%d builds registered; want 2 (the candidate, then the last-known-good)", len(builds))
+	}
+	if builds[1].live != builds[0].live || d.live != builds[0].live {
+		t.Fatal("the fallback's builds report to different trackers; want the one tracker of the process")
+	}
+	// The candidate fails to open before it writes config.json, so the failure
+	// record is the one save between the two registrations.
+	if builds[1].gen != builds[0].gen+1 {
+		t.Fatalf("generation %d at the survivor's registration, %d at the candidate's; want one more, for the failure record", builds[1].gen, builds[0].gen)
 	}
 }
 

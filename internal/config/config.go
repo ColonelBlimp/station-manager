@@ -24,6 +24,7 @@ import (
 	"github.com/ColonelBlimp/station-manager/internal/enums/modes"
 	"github.com/ColonelBlimp/station-manager/internal/enums/upload/action"
 	"github.com/ColonelBlimp/station-manager/internal/forwarding"
+	"github.com/ColonelBlimp/station-manager/internal/livestate"
 	"github.com/ColonelBlimp/station-manager/internal/lookupdef"
 	"github.com/ColonelBlimp/station-manager/internal/types"
 	"github.com/ColonelBlimp/station-manager/internal/utils"
@@ -817,6 +818,7 @@ type fsFile interface {
 // helper alone — not a general abstraction.
 type fsOps interface {
 	Stat(name string) (os.FileInfo, error)
+	ReadFile(name string) ([]byte, error)
 	CreateTemp(dir, pattern string) (fsFile, error)
 	Rename(oldpath, newpath string) error
 	SyncDir(dir string) error
@@ -829,6 +831,7 @@ type fsOps interface {
 type osFS struct{}
 
 func (osFS) Stat(name string) (os.FileInfo, error)          { return os.Stat(name) }
+func (osFS) ReadFile(name string) ([]byte, error)           { return os.ReadFile(name) }
 func (osFS) CreateTemp(dir, pattern string) (fsFile, error) { return os.CreateTemp(dir, pattern) }
 func (osFS) Rename(oldpath, newpath string) error           { return os.Rename(oldpath, newpath) }
 func (osFS) Remove(name string) error                       { return os.Remove(name) }
@@ -873,10 +876,15 @@ func writeJSONDurable(path string, cfg Config, fs fsOps) (Durability, error) {
 	if err != nil {
 		return Durable, fmt.Errorf("marshalling config: %w", err)
 	}
-	return writeBytesDurable(path, data, fs)
+	return writeBytesDurable(path, data, fs, nil)
 }
 
-func writeBytesDurable(path string, data []byte, fs fsOps) (Durability, error) {
+// writeBytesDurable is the durable write. p, when not nil, records how far it got, for a caller
+// that must decide what a panic left behind (W-0033 slice 2, step 3, group 2).
+func writeBytesDurable(path string, data []byte, fs fsOps, p *writeProgress) (Durability, error) {
+	if p == nil {
+		p = &writeProgress{}
+	}
 	var err error
 	mode := os.FileMode(0o600)
 	if fi, statErr := fs.Stat(path); statErr == nil {
@@ -918,9 +926,18 @@ func writeBytesDurable(path string, data []byte, fs fsOps) (Durability, error) {
 		_ = fs.Remove(tmp)
 		return Durable, fmt.Errorf("closing temp config: %w", err)
 	}
-	if err = fs.Rename(tmp, path); err != nil {
+	p.tmp, p.renaming = tmp, true
+	err = fs.Rename(tmp, path)
+	// The rename's outcome is recorded before any cleanup, so a panic there is never read as
+	// a rename still in progress (codex-420).
+	p.renaming = false
+	if err != nil {
 		_ = fs.Remove(tmp)
 		return Durable, fmt.Errorf("renaming temp config to %s: %w", path, err)
+	}
+	p.replaced = true
+	if p.onLive != nil {
+		p.onLive()
 	}
 	// Barrier 2: fsync the parent directory so the rename (the name→inode link)
 	// survives a crash. If THIS fails the file is already live — applied, durability
@@ -2376,6 +2393,9 @@ type Service struct {
 	// (fsOrDefault resolves to osFS); a config-package test sets it to a fault injector
 	// to exercise the crash-durability outcomes (PT-6).
 	fs fsOps
+	// live is the tracker a save that changes config.json reports to (W-0033 slice 2, step 3,
+	// group 2). Nil for the CLI, and until the daemon sets its one tracker.
+	live *livestate.Tracker
 }
 
 // fsOrDefault returns the injected fsOps or the production osFS.
@@ -2389,6 +2409,15 @@ func (s *Service) fsOrDefault() fsOps {
 // New constructs a Service with the given Config.
 func New(cfg Config) *Service {
 	return &Service{Cfg: cfg}
+}
+
+// SetLiveState sets the tracker that a save which changes config.json reports to (W-0033 slice
+// 2, step 3, group 2). The daemon sets its one tracker in registerLifecycle; with none set,
+// nothing is read or reported, as for the CLI.
+func (s *Service) SetLiveState(t *livestate.Tracker) {
+	s.mu.Lock()
+	s.live = t
+	s.mu.Unlock()
 }
 
 // SetPath records the on-disk path the config was loaded from. The
@@ -2496,7 +2525,7 @@ func (s *Service) Update(fn func(cfg *Config) error) (Durability, error) {
 		return Durable, err
 	}
 
-	dur, err := writeJSONDurable(s.Path, next, s.fsOrDefault())
+	dur, err := s.persistLocked(next)
 	if err != nil {
 		return Durable, fmt.Errorf("config.Service.Update: writing config: %w", err)
 	}
@@ -2544,7 +2573,7 @@ func (s *Service) UpdateIfChanged(forceWrite bool, fn func(cfg *Config) error) (
 		return nil, Durable, nil // semantic no-op — do not touch the file
 	}
 
-	dur, err := writeJSONDurable(s.Path, next, s.fsOrDefault())
+	dur, err := s.persistLocked(next)
 	if err != nil {
 		return nil, Durable, fmt.Errorf("config.Service.UpdateIfChanged: writing config: %w", err)
 	}
@@ -2590,7 +2619,7 @@ func (s *Service) UpdateInMemoryThenPersist(fn func(cfg *Config) error) (Durabil
 		return Durable, fmt.Errorf(
 			"config.Service.UpdateInMemoryThenPersist: in-memory update applied but no on-disk path set to persist it")
 	}
-	dur, err := writeJSONDurable(s.Path, next, s.fsOrDefault())
+	dur, err := s.persistLocked(next)
 	if err != nil {
 		return Durable, fmt.Errorf(
 			"config.Service.UpdateInMemoryThenPersist: in-memory update applied but writing config failed: %w", err)

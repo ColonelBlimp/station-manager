@@ -17,6 +17,7 @@ import (
 	"context"
 	"database/sql"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -84,8 +85,16 @@ var afterRegisterForTest func(t *testing.T, c *iocdi.Container, o *orchestrator.
 
 // buildOrchestratedDaemon is the test replica of buildDaemon: one generation
 // on `cfg` (a snapshot the caller chose) with the paths startLogDB resolves
-// lazily unless the caller sets them afterwards.
+// lazily unless the caller sets them afterwards. Each call is a new process's
+// build, with a fresh live-state tracker, as a restart has.
 func buildOrchestratedDaemon(t *testing.T, cfgSvc *config.Service, cfg config.Config) (*daemon, *orchestrator.Orchestrator) {
+	t.Helper()
+	return buildOrchestratedDaemonLive(t, cfgSvc, cfg, livestate.New())
+}
+
+// buildOrchestratedDaemonLive builds on the caller's tracker: the builds of one
+// startGenerations call share one, as run()'s do (W-0033 slice 2, step 3).
+func buildOrchestratedDaemonLive(t *testing.T, cfgSvc *config.Service, cfg config.Config, live *livestate.Tracker) (*daemon, *orchestrator.Orchestrator) {
 	t.Helper()
 	cfgPath := cfgSvc.Path
 
@@ -99,7 +108,6 @@ func buildOrchestratedDaemon(t *testing.T, cfgSvc *config.Service, cfg config.Co
 	}
 	must(container.RegisterInstance(types.ConfigServiceName, cfgSvc))
 	must(container.RegisterInstance(events.ServiceName, hub))
-	live := livestate.New()
 	must(container.RegisterInstance(livestate.ServiceName, live))
 	must(container.Register(types.LoggingServiceName, reflect.TypeFor[*logging.Service]()))
 	must(container.Register(types.SqliteServiceName, reflect.TypeFor[*sqlite.Service]()))
@@ -206,6 +214,36 @@ func TestLifecycle_TheServerReportsToTheDaemonsLiveState(t *testing.T) {
 	}
 	if got := d.server.LiveState(); got != d.live {
 		t.Fatalf("the server reports to live state %p; want the daemon's, %p", got, d.live)
+	}
+}
+
+// W-0033 slice 2, step 3, group 2: registerLifecycle, which run()'s builds and this
+// test's builder share, hands the daemon's tracker to the config service. A settings
+// save with no app admitted then moves the generation once; the same save again
+// writes identical bytes and moves nothing.
+func TestLifecycle_ASettingsSaveMovesTheDaemonsLiveState(t *testing.T) {
+	d, orch := newOrchestratedDaemon(t, setUpDaemonConfig)
+	ownerOnlySocketDir(t, d)
+	if err := orch.Start(d.workerCtx); err != nil {
+		t.Fatalf("orchestrated start failed: %v", err)
+	}
+	defer stopGen(t, orch)
+	gen := func() uint64 {
+		t.Helper()
+		g, ok := d.live.Read().Generation()
+		if !ok {
+			t.Fatal("the daemon's live-state reading is unresolved; want it resolved")
+		}
+		return g
+	}
+	before := gen()
+	for i := 1; i <= 2; i++ {
+		if code, body := apiCallBody(t, d, http.MethodPut, "/v1/config", `{"ft8_max_repeats":3}`); code != http.StatusOK {
+			t.Fatalf("save %d: PUT = %d %s", i, code, body)
+		}
+		if got := gen(); got != before+1 {
+			t.Fatalf("after save %d the generation is %d; want %d: the first save changes config.json once, the same save again changes nothing", i, got, before+1)
+		}
 	}
 }
 

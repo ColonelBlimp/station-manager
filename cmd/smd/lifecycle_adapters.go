@@ -170,7 +170,12 @@ type daemon struct {
 // registerLifecycle registers the plan nodes + one adapter per node and returns the orchestrator.
 // Adapters bind by node id; nil hooks take the orchestrator's documented defaults (nil Active ⇒
 // always active; nil Start ⇒ auto-promote to Running once Initialized; nil Stop ⇒ trivially Drained).
+//
+// It first hands the process's one live-state tracker to the config service (W-0033 slice 2, step
+// 3, group 2), before this build starts: every build of the process shares it, so a config save
+// between two builds, such as a fallback's activation-failure record, counts for the survivor.
 func (d *daemon) registerLifecycle(c *iocdi.Container) (*orchestrator.Orchestrator, error) {
+	d.cfgSvc.SetLiveState(d.live)
 	if err := registerLifecycleNodes(c); err != nil {
 		return nil, err
 	}

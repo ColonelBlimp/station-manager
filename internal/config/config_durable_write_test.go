@@ -41,6 +41,13 @@ func (s *stepFS) log() []string {
 
 func (s *stepFS) Stat(name string) (os.FileInfo, error) { return s.real.Stat(name) }
 
+func (s *stepFS) ReadFile(name string) ([]byte, error) {
+	if err := s.note("read"); err != nil {
+		return nil, err
+	}
+	return s.real.ReadFile(name)
+}
+
 func (s *stepFS) CreateTemp(dir, pattern string) (fsFile, error) {
 	if err := s.note("create"); err != nil {
 		return nil, err

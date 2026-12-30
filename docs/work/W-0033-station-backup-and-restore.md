@@ -1013,7 +1013,8 @@ next; the route is served only after the last (question 8).
    can fail and roll that build back for a second one; the run identifier is the process's, so
    one tracker keeps the generation from starting again within a run. No build that has served
    is rolled back: only adoption starts after HTTP, and its start does not fail (codex-412).
-2. Configuration saves with no app admitted.
+2. Configuration saves with no app admitted (with an app admitted too, since the Operator's ruling
+   of 2026-12-29; criterion 4).
 3. Logbooks, bindings and contacts changed with no app admitted, and upload rows left pending,
    the re-arms at start included. A binding can be saved and its call still fail
    (`internal/archive/bindings.go:379-382`).
@@ -1031,6 +1032,92 @@ holder held. Only the held lifetime's exit clears "app held", without a move; a 
 replaced app, answered 200 or 409, clears nothing. An archive switch that fails after a successful
 close reopens the session for the holder with its event, as before, and moves nothing.
 
+Configuration saves (group 2; plan approved 2026-12-29, subject to Codex's review, claude-875;
+revised after codex-418 to codex-420, claude-876 to claude-879):
+- **Where.** Every configuration write in the daemon passes through `config.Service`'s `Update`,
+  `UpdateIfChanged` or `UpdateInMemoryThenPersist` (`internal/config/config.go:2479,2522,2569`).
+  All three run under the config lock and end in one write, a temp file renamed over
+  `config.json` (`:921`). Their callers are settings saves and first setup (`PUT /v1/config`
+  always writes; `Update` has no no-op check), archive creation and activation, default-logbook
+  changes, adoption and the repairs at start. The first-run seed and the start's own save come
+  before `run()` makes the tracker (`cmd/smd/main.go:260-298`), before anything is served.
+- **What moves.** A save moves the generation once when the exact bytes it writes differ from
+  the file on disk, read under the config lock. A file that cannot be read counts as changed: a
+  refused backup is the safe outcome, a passed one is not. Identical bytes reserve nothing, and
+  the write goes ahead as today. With no tracker set, nothing is read or compared.
+  `UpdateIfChanged`'s no-op return still writes nothing (`:2543`). Bytes, not the typed `Diff`,
+  decide: a forced rewrite with no typed delta, a file left behind memory by a failed
+  `UpdateInMemoryThenPersist`, and the write after a tombstone is confirmed from memory only
+  (`:2610-2617`) all differ on disk alone. This holds whether or not an app is admitted
+  (operator, 2026-12-29, as Claude recommended): while an app is held no reading is idle, and
+  its admission moved the generation, so the verdict cannot differ. Moving only with no app
+  admitted would need a conditional commit in the tracker.
+- **When.** A save that changes the file reserves before the write and commits as soon as the
+  rename returns, before the folder sync. A failure before the rename, or the rename's own error,
+  abandons it, because the file never went live. A failed folder sync (`DurabilityUncertain`)
+  comes after the commit, so the move counts once (codex-408).
+- **A panic** is decided by how far the write got, not by reading the destination, which may
+  have been unreadable from the start (codex-419):
+  - before the rename is called, or after it returns an error, the change is abandoned, even if
+    cleanup panics: the failed outcome is recorded before the temp file is removed;
+  - after the rename returns successfully, the move is already committed, once;
+  - inside the rename, the unique temp file decides. If it is still there, the rename did not
+    consume it, and the change is abandoned. If it is gone, the file was replaced, and the move
+    is committed. If it cannot be checked, the outcome is unknown, and the move is committed: a
+    possible extra move, which refuses a backup at worst (accepted by the Operator 2026-12-29,
+    as Claude and Codex recommended, claude-877). It is the one exception to criterion 3's "a
+    change that does not happen moves nothing". The move does not make the replacement known:
+    memory is left as it was.
+
+  The original panic then continues. First, a known replacement (the rename returned
+  successfully, or consumed its temp file) is published to memory under the config lock, in
+  `Update` and `UpdateIfChanged`, as an ordinary return does (`config.go:2507,2552`). After
+  HTTP recovers the panic (`internal/api/middleware.go:93-100`), a later save, which clones
+  memory (`:2487,2531`), then builds on the file on disk, not on stale memory.
+  `UpdateInMemoryThenPersist` sets memory first, as before. A tombstone is confirmed only by a
+  durable write, never on a panic.
+- **Wiring.** `Service.SetLiveState`, called in `registerLifecycle`
+  (`cmd/smd/lifecycle_adapters.go:173`), which the daemon's build and the test builder both run,
+  so a lifecycle test fails if the wiring goes. With none set nothing reports, so the CLI is
+  unchanged. The test builder shares one tracker across the builds of one `startGenerations` call,
+  as `run()` does, and makes a fresh one for a simulated restart. The write takes a callback run
+  after the rename. The package's private file interface gains `ReadFile`.
+- **Tests.**
+  - In `internal/config`, with a tracker and the fake filesystem:
+    - a changing save moves once, with an app held as well as without;
+    - identical bytes, a no-op `UpdateIfChanged` and a rejected save move nothing;
+    - a failed rename releases the reservation with no move;
+    - a failed folder sync moves once, and paused inside the folder sync the move is already
+      visible;
+    - the order: before the reservation the reading is resolved at the old generation; paused
+      before the rename, the file holds the old bytes and the reading is unresolved; paused after
+      the rename and before the commit, it holds the new bytes and the reading is still
+      unresolved;
+    - the panics (codex-419):
+      - with the file unreadable throughout, a panic in the temp file's sync leaves the original
+        panic, a resolved reading and no move;
+      - a real rename followed by a panic before the write returns moves once, and memory holds
+        the new configuration;
+      - a panic inside the rename before it renames leaves the temp file, and no move;
+      - a panic inside the rename before it renames, with the temp file's `Stat` refused:
+        the original panic, a resolved reading one generation higher, and disk and memory
+        unchanged (codex-420);
+      - a rename error whose cleanup removes the temp file and then panics: the cleanup's
+        panic, a resolved reading with no move, and disk and memory unchanged (codex-420);
+      - a panic in the folder sync leaves the count at one, and confirms no tombstone;
+    - an identical rewrite, paused, leaves the reading resolved and unchanged;
+    - the file apart from memory: a failed `UpdateInMemoryThenPersist` of B, with A on disk,
+      leaves B in memory and no move; a forced `UpdateIfChanged` that changes the bytes but
+      no typed field moves once, and the identical forced rewrite after it moves nothing; after a
+      durable write confirms a tombstone, the next otherwise unchanged `Update` removes it from
+      disk and moves once;
+    - an unreadable file counts as changed.
+  - In `cmd/smd`:
+    - with no app admitted, a settings save moves the daemon's tracker, and the same save again
+      moves nothing;
+    - after a failed activation falls back, the failure record written between the two builds
+      (`cmd/smd/main.go:1178`) shows in the surviving build's tracker.
+
 **Build, step 2** (2026-12-28, claude-851): `internal/livestate`, the tracker as designed above,
 with the tests listed and one more: a change whose state edit panics changes nothing, and a
 commit that panics leaves its reservation held. In that test nothing outside the tracker has
@@ -1045,6 +1132,18 @@ archive switch that fails after a successful close, send it at once, as before. 
 API's frozen imports with its reason (ADR 0043). Tests: `internal/api/app_admission_livestate_test.go`
 (the moves, the positions, the event's order, a failed event, the exits, the failed switch, and
 each start step announced once) and `TestLifecycle_TheServerReportsToTheDaemonsLiveState`.
+
+**Build, step 3, group 2** (2026-12-30, claude-880): configuration saves, as planned above.
+`config.Service` takes the tracker by `SetLiveState`, and `registerLifecycle` sets it before each
+build starts. The three persist methods write through `persistLocked`
+(`internal/config/config_livestate.go`). It compares the bytes with the file on disk, reserves when
+they differ, and commits from the durable write's progress as soon as the rename returns. A panic
+is decided by that progress, and a known replacement is published to memory before the panic
+continues. The package's private file interface gains `ReadFile`. Tests:
+`internal/config/config_livestate_test.go` (LS1 to LS7),
+`TestLifecycle_ASettingsSaveMovesTheDaemonsLiveState` and
+`TestLifecycle_AFallbackKeepsOneLiveStateAcrossItsBuilds`. The test builder shares one tracker
+across a `startGenerations` call, as `run()` does.
 
 **Outcome:** a program of the operator's own user can ask the running daemon, without changing
 anything, for what only the daemon knows about whether the station is quiet. From two answers alone
@@ -1137,7 +1236,8 @@ work then shows, finishes, and a second reading sees the same counter and idle a
    500. A change that does not happen moves nothing: a write rolled back (an enqueue whose session
    join fails, `internal/qsoservice/submit.go:532-549`), a claim of no rows, a retry that re-arms no
    row, an arm while armed, uncertain TX set while already uncertain, or an archive creation that
-   returns the one already made.
+   returns the one already made. One narrow exception was ruled on 2026-12-29: a configuration
+   save whose rename panics with an outcome that cannot be known counts as a move (group 2).
 4. **What moves the generation:**
    - an app lifetime admitted;
    - an upload row left `pending` in any archive, new or re-armed, by any path above, the re-arms
@@ -1151,9 +1251,10 @@ work then shows, finishes, and a second reading sees the same counter and idle a
    - with the saved `evidence.sync` on: a slot accepted for capture, shown until it is written or
      counted as loss (question 5); a new unsent and unquarantined row, a retention receipt or loss
      record, a synced profile reopened for retry, or a loss interval opened in memory;
+   - a save that changes the saved configuration, whether or not an app is admitted (moved out
+     of the next item by the Operator's ruling of 2026-12-29 on group 2, claude-875);
    - changes made with no app admitted (question 4): a logbook created or edited, a binding
-     changed, a save that changes the saved configuration, or a contact logged, edited or deleted
-     that queues nothing.
+     changed, or a contact logged, edited or deleted that queues nothing.
 
    Nothing else moves it: a reading, a decode, an app's exit, the loss of its FT8 stream, FT8
    disarmed, an upload delivered, an offer timestamp, an acknowledgement, a quarantine alone, or
