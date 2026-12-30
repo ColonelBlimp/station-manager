@@ -117,6 +117,10 @@ func (s *Service) MarkSessionEmailedAtRevisionWithContext(ctx context.Context, t
 		return nil, errors.New(op).WithErr(err).WithMsg("marshal stamp targets")
 	}
 
+	// The stamp edits contacts, so it takes its place in the live-state order before its
+	// transaction begins (W-0033 slice 2, step 3, group 3; codex-426).
+	live := s.ReserveLive()
+	defer live.End()
 	tx, err := h.BeginTx(ctx, nil)
 	if err != nil {
 		// No transaction exists, so there is nothing to roll back.
@@ -132,9 +136,16 @@ func (s *Service) MarkSessionEmailedAtRevisionWithContext(ctx context.Context, t
 		err = sessionMarkBeforeCommit(ctx, tx)
 	}
 	if err != nil {
-		return nil, errors.New(op).WithErr(rollbackAfter(tx, err)).WithMsg("stamp session-emailed flag")
+		rerr := rollbackAfter(tx, err)
+		if stderr.Is(rerr, ErrSessionRollbackFailed) {
+			live.RolledBack(rerr)
+		} else {
+			live.RolledBack(nil)
+		}
+		return nil, errors.New(op).WithErr(rerr).WithMsg("stamp session-emailed flag")
 	}
-	if err := tx.Commit(); err != nil {
+	// A stamp that matched no row (every target stale) wrote nothing and moves nothing.
+	if err := live.CommitTx(tx, len(stamped) > 0); err != nil {
 		return nil, errors.New(op).WithErr(stderr.Join(ErrSessionMarkUncertain, err)).
 			WithMsg("commit session email stamp")
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/ColonelBlimp/station-manager/internal/config"
 	"github.com/ColonelBlimp/station-manager/internal/errors"
+	"github.com/ColonelBlimp/station-manager/internal/livestate"
 	"github.com/ColonelBlimp/station-manager/internal/logging"
 	"github.com/ColonelBlimp/station-manager/internal/types"
 	_ "modernc.org/sqlite"
@@ -39,6 +40,12 @@ type Service struct {
 	// servedActivation is the activation this process serves the file under
 	// (SetServedActivation); nil while nobody has said.
 	servedActivation atomic.Pointer[string]
+
+	// live is the tracker a write that changes the archive reports to (W-0033 slice 2, step 3,
+	// group 3); nil for the CLI and most tests. liveHook is a test-only stage hook, nil in
+	// production (SetLiveHookForTest).
+	live     atomic.Pointer[livestate.Tracker]
+	liveHook atomic.Pointer[func(stage string)]
 }
 
 // SetMigrationSets restricts this Service to the named migration sets

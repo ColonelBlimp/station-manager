@@ -201,6 +201,10 @@ func (s *Service) EnqueueUploads(ctx context.Context, forwarderName string, uuid
 		return res, nil
 	}
 
+	// The write's place in the live-state order, taken before its transaction (W-0033
+	// slice 2, step 3, group 3); End resolves any path that does not.
+	live := s.DB.ReserveLive()
+	defer live.End()
 	tx, cancel, err := s.DB.BeginTxContext(ctx)
 	if err != nil {
 		return EnqueueResult{}, errors.New(op).WithErr(err).WithMsg("begin transaction")
@@ -209,11 +213,11 @@ func (s *Service) EnqueueUploads(ctx context.Context, forwarderName string, uuid
 
 	for _, qsoID := range enqueueIDs {
 		if err = s.DB.InsertQsoUploadTx(ctx, tx, qsoID, action.Insert, fwd.Name, fwd.Type, org); err != nil {
-			s.rollbackTx(tx, op)
+			s.rollbackTx(tx, op, live)
 			return EnqueueResult{}, errors.New(op).WithErr(err).WithMsg("insert upload-queue row")
 		}
 	}
-	if err = tx.Commit(); err != nil {
+	if err = live.CommitTx(tx, true); err != nil {
 		return EnqueueResult{}, errors.New(op).WithErr(err).WithMsg("commit transaction")
 	}
 
@@ -321,6 +325,10 @@ func (s *Service) EnqueueDeleteUploads(ctx context.Context, forwarderName string
 		return res, nil
 	}
 
+	// The write's place in the live-state order, taken before its transaction (W-0033
+	// slice 2, step 3, group 3); End resolves any path that does not.
+	live := s.DB.ReserveLive()
+	defer live.End()
 	tx, cancel, err := s.DB.BeginTxContext(ctx)
 	if err != nil {
 		return EnqueueDeleteResult{}, errors.New(op).WithErr(err).WithMsg("begin transaction")
@@ -328,11 +336,11 @@ func (s *Service) EnqueueDeleteUploads(ctx context.Context, forwarderName string
 	defer cancel()
 	for _, qsoID := range enqueueIDs {
 		if err = s.DB.InsertQsoUploadTx(ctx, tx, qsoID, action.Delete, fwd.Name, fwd.Type, org); err != nil {
-			s.rollbackTx(tx, op)
+			s.rollbackTx(tx, op, live)
 			return EnqueueDeleteResult{}, errors.New(op).WithErr(err).WithMsg("insert delete upload-queue row")
 		}
 	}
-	if err = tx.Commit(); err != nil {
+	if err = live.CommitTx(tx, true); err != nil {
 		return EnqueueDeleteResult{}, errors.New(op).WithErr(err).WithMsg("commit transaction")
 	}
 	res.Enqueued = len(enqueueIDs)

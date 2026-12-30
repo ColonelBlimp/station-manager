@@ -3,6 +3,7 @@ package qsoservice
 import (
 	"database/sql"
 
+	"github.com/ColonelBlimp/station-manager/internal/database/sqlite"
 	"github.com/ColonelBlimp/station-manager/internal/database/txutil"
 	"github.com/ColonelBlimp/station-manager/internal/errors"
 )
@@ -19,9 +20,16 @@ import (
 // it (Q6). An unverified rollback is warn-logged here (tagged with the triggering
 // operation) and returned; the caller preserves the triggering error alongside it and
 // must not take another mutation path on the same rows. A confirmed rollback is silent.
-func (s *Service) rollbackTx(tx *sql.Tx, op errors.Op) error {
+//
+// live is the write's place in the live-state order, resolved here from the same
+// classification (W-0033 slice 2, step 3, group 3): a confirmed rollback abandons it, an
+// unverified one moves it, since the write may then have held. Resolving it here, not at each
+// call site, leaves no site able to pass the wrong outcome. It is resolved as soon as the outcome
+// is known, before the warning, so a log writer that panics cannot lose the move (codex-428).
+func (s *Service) rollbackTx(tx *sql.Tx, op errors.Op, live *sqlite.LiveWrite) error {
 	var rbErr error
 	txutil.Rollback(tx, &rbErr) // nil on clean / benign sql.ErrTxDone; joins the cause otherwise
+	live.RolledBack(rbErr)
 	if rbErr != nil {
 		s.Logger.WarnWith().
 			Str("op", string(op)).

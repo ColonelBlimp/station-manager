@@ -251,6 +251,10 @@ func (s *Service) Update(ctx context.Context, existing types.Qso, body []byte, s
 	// one-fails-all-fail contract. A single transaction carries the QSO update,
 	// the action.Update upload-queue rows for configured forwarders, and the
 	// qso_history audit row.
+	// The write's place in the live-state order, taken before its transaction (W-0033
+	// slice 2, step 3, group 3); End resolves any path that does not.
+	live := s.DB.ReserveLive()
+	defer live.End()
 	tx, cancel, err := s.DB.BeginTxContext(ctx)
 	if err != nil {
 		return types.Qso{}, errors.New(op).WithErr(err).WithMsg("failed to begin transaction")
@@ -258,7 +262,7 @@ func (s *Service) Update(ctx context.Context, existing types.Qso, body []byte, s
 	defer cancel()
 
 	if err = s.DB.UpdateQsoTx(ctx, tx, merged); err != nil {
-		s.rollbackTx(tx, op)
+		s.rollbackTx(tx, op, live)
 
 		// Race window symmetric with Submit's post-InsertQsoTx UNIQUE
 		// handler: the pre-tx dedupe-collision check above can return
@@ -299,7 +303,7 @@ func (s *Service) Update(ctx context.Context, existing types.Qso, body []byte, s
 			continue
 		}
 		if err = s.DB.InsertQsoUploadTx(ctx, tx, merged.ID, action.Update, fwd.Name, fwd.Type, origin.Edit); err != nil {
-			s.rollbackTx(tx, op)
+			s.rollbackTx(tx, op, live)
 			return types.Qso{}, errors.New(op).WithErr(err).WithMsg("failed to insert upload-queue row")
 		}
 	}
@@ -310,11 +314,11 @@ func (s *Service) Update(ctx context.Context, existing types.Qso, body []byte, s
 	// not json.Marshal(merged). Replaying audit reconstructs each state the row
 	// passed through.
 	if err = s.DB.InsertQsoHistoryTx(ctx, tx, existing.UUID, action.Update, src, beforeImage); err != nil {
-		s.rollbackTx(tx, op)
+		s.rollbackTx(tx, op, live)
 		return types.Qso{}, errors.New(op).WithErr(err).WithMsg("failed to insert qso_history row")
 	}
 
-	if err = tx.Commit(); err != nil {
+	if err = live.CommitTx(tx, true); err != nil {
 		return types.Qso{}, errors.New(op).WithErr(err).WithMsg("failed to commit transaction")
 	}
 

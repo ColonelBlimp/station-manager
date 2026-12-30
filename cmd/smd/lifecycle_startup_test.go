@@ -247,6 +247,25 @@ func TestLifecycle_ASettingsSaveMovesTheDaemonsLiveState(t *testing.T) {
 	}
 }
 
+// W-0033 slice 2, step 3, group 3 (3a): registerLifecycle also hands the daemon's tracker to the
+// log database, so a contact logged with no app admitted moves the generation once (Q1).
+func TestLifecycle_AContactLoggedMovesTheDaemonsLiveState(t *testing.T) {
+	d, _ := startedSummaryDaemon(t)
+	gen := func() uint64 {
+		t.Helper()
+		g, ok := d.live.Read().Generation()
+		if !ok {
+			t.Fatal("the daemon's live-state reading is unresolved; want it resolved")
+		}
+		return g
+	}
+	before := gen()
+	submitQso(t, d, "K9LIV")
+	if got := gen(); got != before+1 {
+		t.Fatalf("after a contact was logged the generation is %d; want %d: the contact changes the archive once", got, before+1)
+	}
+}
+
 // C2: a disabled FT8 must not block HTTP or enrichment from reaching serving state.
 func TestLifecycle_DisabledFt8StillReachesServing(t *testing.T) {
 	d, orch := newOrchestratedDaemon(t, nil) // ft8 + bridge disabled by default; no providers

@@ -49,6 +49,10 @@ func (s *Service) Delete(ctx context.Context, existing types.Qso, src source.Sou
 		return errors.New(op).WithMsg("QSO UUID is empty")
 	}
 
+	// The write's place in the live-state order, taken before its transaction (W-0033
+	// slice 2, step 3, group 3); End resolves any path that does not.
+	live := s.DB.ReserveLive()
+	defer live.End()
 	tx, cancel, err := s.DB.BeginTxContext(ctx)
 	if err != nil {
 		return errors.New(op).WithErr(err).WithMsg("failed to begin transaction")
@@ -57,7 +61,7 @@ func (s *Service) Delete(ctx context.Context, existing types.Qso, src source.Sou
 
 	preimage, logbookID, err := s.DB.DeleteQsoByIDTx(ctx, tx, existing.ID, existing.Revision)
 	if err != nil {
-		s.rollbackTx(tx, op)
+		s.rollbackTx(tx, op, live)
 		// A still-live revision mismatch is a caller-facing conflict, parallel to
 		// the edit path's edit_conflict: the QSO changed after this request fetched
 		// it, so the delete refuses rather than removing a newer state and appending
@@ -81,7 +85,7 @@ func (s *Service) Delete(ctx context.Context, existing types.Qso, src source.Sou
 			continue
 		}
 		if err = s.DB.InsertQsoUploadTx(ctx, tx, existing.ID, action.Delete, fwd.Name, fwd.Type, origin.Edit); err != nil {
-			s.rollbackTx(tx, op)
+			s.rollbackTx(tx, op, live)
 			return errors.New(op).WithErr(err).WithMsg("failed to insert upload-queue row")
 		}
 		forwardedTo = append(forwardedTo, fwd.Name)
@@ -92,15 +96,15 @@ func (s *Service) Delete(ctx context.Context, existing types.Qso, src source.Sou
 	// revision guard above (PT-2).
 	beforeImage, err := json.Marshal(preimage)
 	if err != nil {
-		s.rollbackTx(tx, op)
+		s.rollbackTx(tx, op, live)
 		return errors.New(op).WithErr(err).WithMsg("failed to marshal pre-delete image")
 	}
 	if err = s.DB.InsertQsoHistoryTx(ctx, tx, existing.UUID, action.Delete, src, beforeImage); err != nil {
-		s.rollbackTx(tx, op)
+		s.rollbackTx(tx, op, live)
 		return errors.New(op).WithErr(err).WithMsg("failed to insert qso_history row")
 	}
 
-	if err = tx.Commit(); err != nil {
+	if err = live.CommitTx(tx, true); err != nil {
 		return errors.New(op).WithErr(err).WithMsg("failed to commit transaction")
 	}
 

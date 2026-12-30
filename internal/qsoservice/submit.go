@@ -425,6 +425,10 @@ func (s *Service) submit(ctx context.Context, logbookID int64, rec adif.Record, 
 	}
 
 	// ---- Atomic write: QSO + upload-queue rows ----
+	// The write's place in the live-state order, taken before its transaction (W-0033
+	// slice 2, step 3, group 3); End resolves any path that does not.
+	live := s.DB.ReserveLive()
+	defer live.End()
 	tx, cancel, err := s.DB.BeginTxContext(ctx)
 	if err != nil {
 		return SubmitResult{}, errors.New(op).WithErr(err).WithMsg("failed to begin transaction")
@@ -433,7 +437,7 @@ func (s *Service) submit(ctx context.Context, logbookID int64, rec adif.Record, 
 
 	qsoID, err := s.DB.InsertQsoTx(ctx, tx, qso)
 	if err != nil {
-		s.rollbackTx(tx, op)
+		s.rollbackTx(tx, op, live)
 
 		// The logbook was deleted between the preflight above and the insert
 		// (InsertQsoTx re-checks the parent inside the tx — 2026-07-22 sqlite
@@ -530,7 +534,7 @@ func (s *Service) submit(ctx context.Context, logbookID int64, rec adif.Record, 
 			org = origin.Import
 		}
 		if err = s.DB.InsertQsoUploadTx(ctx, tx, qsoID, action.Insert, fwd.Name, fwd.Type, org); err != nil {
-			s.rollbackTx(tx, op)
+			s.rollbackTx(tx, op, live)
 			return SubmitResult{}, errors.New(op).WithErr(err).WithMsg("failed to insert upload-queue row")
 		}
 		forwardedTo = append(forwardedTo, fwd.Name)
@@ -540,11 +544,11 @@ func (s *Service) submit(ctx context.Context, logbookID int64, rec adif.Record, 
 	// C1): the QSO's row has held the writer's position since its insert.
 	sessionID, sessionChanged, err := s.joinSession(ctx, tx, qsoID, mode)
 	if err != nil {
-		s.rollbackTx(tx, op)
+		s.rollbackTx(tx, op, live)
 		return SubmitResult{}, errors.New(op).WithErr(err).WithMsg("failed to put the QSO into the operating session")
 	}
 
-	if err = tx.Commit(); err != nil {
+	if err = live.CommitTx(tx, true); err != nil {
 		return SubmitResult{}, errors.New(op).WithErr(err).WithMsg("failed to commit transaction")
 	}
 

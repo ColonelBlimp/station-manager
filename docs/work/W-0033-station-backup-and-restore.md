@@ -1015,8 +1015,9 @@ next; the route is served only after the last (question 8).
    is rolled back: only adoption starts after HTTP, and its start does not fail (codex-412).
 2. Configuration saves with no app admitted (with an app admitted too, since the Operator's ruling
    of 2026-12-29; criterion 4).
-3. Logbooks, bindings and contacts changed with no app admitted, and upload rows left pending,
-   the re-arms at start included. A binding can be saved and its call still fail
+3. Logbooks, bindings and contacts changed with no app admitted (with an app admitted too, since
+   the Operator's ruling of 2026-12-30; criterion 4), and upload rows left pending, the re-arms at
+   start included. A binding can be saved and its call still fail
    (`internal/archive/bindings.go:379-382`).
 4. Work in flight: upload claims, reconcile passes, adoption, archive creation or activation,
    default-logbook changes, first setup, logbook deletion.
@@ -1148,6 +1149,118 @@ The commit's clean-room review found the comparison read the whole file under th
 reads at most one byte more than the save writes (`fileHolds`; LS8, which counts the real file's
 reads; claude-883, claude-886).
 
+Logbooks, bindings, contacts and upload rows (group 3; plan approved 2026-12-30 with the
+Operator's rulings Q1 to Q3, subject to Codex's review, claude-888; revised after codex-426,
+claude-889; Q4 and Q5 ruled the same day, claude-890; precision after codex-427, claude-891):
+- *What moves:* a contact logged, edited or deleted; a logbook created or edited; a binding
+  changed; an upload row left `pending`, new or re-armed, the re-arms at start included. Each
+  moves once when its write commits. A write that changes nothing, or is rolled back, moves
+  nothing.
+- *App admitted (Q1):* these move whether or not an app is admitted, as configuration saves do.
+  "Only with no app admitted" would race the app's exit, and with an app held a backup is
+  refused anyway.
+- *Errors (Q2):* a write abandons only when it is known not to have taken effect: its context was
+  done before the call, its transaction never began, its rollback was confirmed, or it matched no
+  row (no rows affected, or a `RETURNING` with none). Once an autocommit write or a commit has
+  been attempted, any error counts as a move, a cancellation error included, as do an unreadable
+  affected-row count and an unverified rollback (`internal/qsoservice/rollback.go`; codex-426).
+  An unreadable count inside a transaction that is then verifiably rolled back abandons. The
+  callers that now discard their rollback's result keep it for the tracker (`submit.go:543`,
+  `logbook_destination.go:148,344,504`; codex-427).
+- *Where:* `registerLifecycle` also calls `d.db.SetLiveState(d.live)`. `sqlite.Service` holds
+  the tracker and offers one helper to reserve, then commit or abandon; with none set it does
+  nothing. `qsoservice` asks its database for the reservation and needs no wiring of its own.
+- *Contacts and upload rows (3a):* the seven `qsoservice` transactions (`submit.go:428`,
+  `submit_batch.go:194` for each batch, `update.go:254`, `delete.go:52`, `enqueue.go:204` and
+  `:324`, `stamp_sync.go:67`). Each reserves before `BeginTxContext` and commits right after
+  `tx.Commit()` returns. A confirmed rollback abandons, an enqueue whose session join fails
+  included (`submit.go:532-549`), and an unverified one moves. A no-op edit returns before its
+  transaction (`update.go:245`), and an enqueue with nothing to insert opens none. Each
+  non-empty committed import batch moves once; after a confirmed rollback the batch's
+  reservation is abandoned before `importBatchFallback` replays its rows, each through its own
+  submit (`submit_batch.go:203-239,271`; codex-426).
+- *The email stamp (3a, codex-426):* `MarkSessionEmailedAtRevisionWithContext` edits contacts'
+  `additional_data` in its own transaction (`internal/database/sqlite/session_email_mark.go:
+  120-140`), from both email routes, with or without an operating session. It reserves for each
+  marking attempt; a stamp of no rows (every target stale) moves nothing. Its later mirror
+  enqueue (`stamp_sync.go:67`) is a separate transaction and moves again when it writes rows.
+- *Logbooks, bindings and re-arms (3b):* `InsertLogbookWithContext` (the API, and the start-time
+  repair at `cmd/smd/main.go:459`); `UpdateLogbookFieldsWithContext`;
+  `UpsertLogbookDestinationsWithContext` on both its commit paths (`logbook_destination.go:
+  336,348`), which moves even when its call then fails building the view;
+  `SeedLogbookDestinationsWithContext` at start, where an inserted binding, a rename of queued
+  rows, or only its marker moves (Q4), and an archive already seeded returns having written
+  nothing (`logbook_destination.go:161-162`); `AllocateContestSerialWithContext` for a new
+  draft (Q5); and the
+  re-arms `ResetOrphanedUploadsWithContext` and `RearmAuthFailedUploadsForForwarderWithContext`
+  at start (`lifecycle_adapters.go:853,913`) and `RearmFailedUploadsForForwarderWithContext`
+  from the API. Zero rows re-armed moves nothing.
+- *Not in group 3:* upload claims and their transient retries, adoption writes, an archive's
+  creation (its logbook and seed), logbook deletion, default-logbook changes and first setup are
+  group 4. A delivery with its ADIF stamp, which also edits the contact (`api_context.go:
+  2482-2503`), is covered by its claim, held through the stamp hook (group 4; codex-426). A
+  delivery, a failure mark, a discard of queued rows, sessions, operator events and the country
+  and station caches do not move (criterion 4). The logbook UUID backfill in the archive's
+  identity bootstrap at open (`archive_identity.go:112-139`) is identity maintenance.
+- *Timestamps (Q4, ruled 2026-12-30):* a save that changes only `modified_at` moves: a logbook
+  edit with unchanged fields, a binding upsert, a seed that writes only its marker
+  (`api_context.go:2056-2075`, `logbook_destination.go:365-370`). The archive's bytes change,
+  and a backup copies the archive. Codex had recommended no move (codex-426); the Operator took
+  Claude's recommendation (claude-889).
+- *Contest serials (Q5, ruled 2026-12-30):* allocating a serial for a new draft moves, in 3b
+  (`AllocateContestSerialWithContext`, from `internal/api/handler_contest_serial.go:74`), since
+  a backup without that ledger row could issue the serial again after a restore. A repeat
+  request for the same draft only reads its serial (`contest_serial.go:34-39`) and moves
+  nothing, though its transaction commits. The reservation is taken before the transaction; the
+  callback reports whether its insert ran, and the change resolves once at the transaction's
+  end. Tracking is opt-in at `durableTx`, which default-logbook changes (group 4,
+  `archive_identity.go:375`) and sessions also reach (codex-427).
+- *Order (Q3):* 3a, then 3b, each with its own commit.
+- *Tests:* for each producer, the three barrier positions of criterion 4's tests (before the
+  reservation; while reserved, when a reading is unresolved; once an independent reader sees the
+  row). Cases that move nothing: a rolled-back enqueue, a re-arm of no rows, a no-op edit, a
+  stamp of only stale targets, a write whose context was done before the call. Cases that move
+  once: each committed import batch, a binding whose view then fails, the re-arms at start, an
+  error from a commit, an email stamp with no mirror. An email stamp followed by a mirror enqueue
+  moves twice, the stamp's revision checked by an independent reader before the enqueue. A
+  confirmed rollback moves nothing; an unverified rollback after a write, and a failed commit
+  after a write, each move once. An ordinary duplicate is filtered before the batch's
+  transaction (`submit_batch.go:160-194`), so a UUID collision on another dedupe key forces the
+  fallback, as `submit_batch_test.go:171-185` does: one batch of two good records, a duplicate
+  and the collision stores two, counts one duplicate and one `uuid_conflict`, and moves twice,
+  a resolved move of one seen between the two replays. An unchanged binding upsert moves once,
+  an empty one not at all. Contest serials for drafts A, B, then A again move once, once and not
+  at all, and A keeps its first serial. A seed that inserts, one that only
+  renames, and one that writes only its marker are tested apart, each moving once; an archive
+  already seeded moves nothing. A logbook edit with unchanged fields moves once. A new contest
+  serial moves once; a repeat for the same draft moves nothing. In `cmd/smd`: a logbook created
+  through the API with no app admitted moves once, and `d.db` shares the process's one tracker
+  across a fallback's builds.
+
+**Build, step 3, group 3a** (2026-12-30, claude-892): contacts, upload rows and the email stamp,
+as planned above. `registerLifecycle` also hands the tracker to the build's log database
+(`sqlite.Service.SetLiveState`). A write takes its place with `ReserveLive` before its
+transaction begins and resolves it once (`internal/database/sqlite/live_write.go`). `CommitTx`
+moves as soon as COMMIT returns, with or without an error, when the transaction wrote, and
+abandons when it did not (a stamp of only stale targets). `RolledBack` abandons on a confirmed
+rollback and moves on an unverified one. A deferred `End` abandons a write that never reached
+COMMIT and moves one whose COMMIT panicked. `qsoservice.rollbackTx` takes the write and resolves
+it from its own classification, so no call site passes the outcome; that also releases an import
+batch's place before its per-record fallback. A test-only hook (`SetLiveHookForTest`) marks the
+three positions. Every production insert, edit and delete of a contact, and every upload-row
+insert, goes through the seven transactions (the callers of the `Tx` writers, read 2026-12-30).
+Tests: `internal/database/sqlite/live_write_test.go` (LW1 to LW6: commits, the order, rollbacks
+and panics, no tracker, the email stamp, a panic inside the driver's COMMIT);
+`live_import_rollback_test.go` (an unverified rollback, before and after a write, and one whose
+warning panics); `internal/qsoservice/livestate_test.go` (LQ1 each transaction in order, a
+pending row's retry state reset included; LQ2 writes that change nothing, edit and delete
+conflicts included; LQ3 the import fallback; LQ4 a context done before the transaction; LQ5 a
+rolled-back enqueue, by its foreign-key error; LQ6 a stamp then its mirror enqueue);
+`TestMembership_AFailedStepRollsBackTheContact` (a failed session join moves nothing, its retry
+once); and `TestLifecycle_AContactLoggedMovesTheDaemonsLiveState`. Codex's review of the build
+(codex-428) moved the unverified rollback's move ahead of its warning, so a log writer that
+panics cannot lose it, and asked for the retry reset, the specific error and the two panics.
+
 **Outcome:** a program of the operator's own user can ask the running daemon, without changing
 anything, for what only the daemon knows about whether the station is quiet. From two answers alone
 it can tell whether anything that would make the station not quiet began between them, even if it
@@ -1240,7 +1353,9 @@ work then shows, finishes, and a second reading sees the same counter and idle a
    join fails, `internal/qsoservice/submit.go:532-549`), a claim of no rows, a retry that re-arms no
    row, an arm while armed, uncertain TX set while already uncertain, or an archive creation that
    returns the one already made. One narrow exception was ruled on 2026-12-29: a configuration
-   save whose rename panics with an outcome that cannot be known counts as a move (group 2).
+   save whose rename panics with an outcome that cannot be known counts as a move (group 2). It
+   was extended on 2026-12-30 to a database commit, or a write statement, that returns an error:
+   whether it took effect cannot be known, so it counts as a move (group 3).
 4. **What moves the generation:**
    - an app lifetime admitted;
    - an upload row left `pending` in any archive, new or re-armed, by any path above, the re-arms
@@ -1256,8 +1371,13 @@ work then shows, finishes, and a second reading sees the same counter and idle a
      record, a synced profile reopened for retry, or a loss interval opened in memory;
    - a save that changes the saved configuration, whether or not an app is admitted (moved out
      of the next item by the Operator's ruling of 2026-12-29 on group 2, claude-875);
-   - changes made with no app admitted (question 4): a logbook created or edited, a binding
-     changed, or a contact logged, edited or deleted that queues nothing.
+   - changes made with no app admitted (question 4), and with one admitted since the Operator's
+     ruling of 2026-12-30 on group 3 (claude-888): a logbook created or edited, a binding
+     changed, a save of either that changes only its `modified_at`, a binding seed that sets its
+     marker (both by the ruling of 2026-12-30 on Q4, claude-890), or a contact logged, edited or
+     deleted that queues nothing;
+   - a contest serial allocated for a new draft, whether or not an app is admitted (added by the
+     Operator's ruling of 2026-12-30 on group 3, claude-890).
 
    Nothing else moves it: a reading, a decode, an app's exit, the loss of its FT8 stream, FT8
    disarmed, an upload delivered, an offer timestamp, an acknowledgement, a quarantine alone, or

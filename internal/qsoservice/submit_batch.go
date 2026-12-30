@@ -191,6 +191,10 @@ func (s *Service) importBatch(
 
 	// ---- Phase 2: write the survivors in ONE transaction.
 	if len(toInsert) > 0 {
+		// The write's place in the live-state order, taken before its transaction (W-0033
+		// slice 2, step 3, group 3); End resolves any path that does not.
+		live := s.DB.ReserveLive()
+		defer live.End()
 		tx, cancel, err := s.DB.BeginTxContext(ctx)
 		if err != nil {
 			return errors.New(op).WithErr(err).WithMsg("failed to begin import batch transaction")
@@ -200,7 +204,7 @@ func (s *Service) importBatch(
 		for _, p := range toInsert {
 			qsoID, ierr := s.DB.InsertQsoTx(ctx, tx, p.qso)
 			if ierr != nil {
-				if rbErr := s.rollbackTx(tx, op); rbErr != nil {
+				if rbErr := s.rollbackTx(tx, op, live); rbErr != nil {
 					// The rollback ITSELF failed: the batch transaction's disposition is
 					// unverified, so replaying the batch per-record could duplicate or
 					// misclassify rows. Abort with BOTH causes preserved (the cleanup
@@ -223,7 +227,7 @@ func (s *Service) importBatch(
 					continue
 				}
 				if uerr := s.DB.InsertQsoUploadTx(ctx, tx, qsoID, action.Insert, fwd.Name, fwd.Type, origin.Import); uerr != nil {
-					if rbErr := s.rollbackTx(tx, op); rbErr != nil {
+					if rbErr := s.rollbackTx(tx, op, live); rbErr != nil {
 						// Unverified rollback — abort with both causes, no fallback (PT-5).
 						return errors.New(op).WithErr(stderr.Join(uerr, rbErr)).WithMsgf(
 							"import batch rollback unverified after upload-queue insert failure (base_index %d, index %d, forwarder %s); aborting without fallback",
@@ -236,7 +240,7 @@ func (s *Service) importBatch(
 				}
 			}
 		}
-		if err := tx.Commit(); err != nil {
+		if err := live.CommitTx(tx, true); err != nil {
 			return errors.New(op).WithErr(err).WithMsg("failed to commit import batch transaction")
 		}
 	}

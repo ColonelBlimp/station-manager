@@ -37,7 +37,7 @@ func TestRollbackTx_BenignErrTxDoneIsConfirmedAndSilent(t *testing.T) {
 	defer cancel()
 	require.NoError(t, tx.Commit()) // a subsequent Rollback returns sql.ErrTxDone
 
-	require.NoError(t, s.rollbackTx(tx, errors.Op("qsoservice.testRollback")),
+	require.NoError(t, s.rollbackTx(tx, errors.Op("qsoservice.testRollback"), s.DB.ReserveLive()),
 		"sql.ErrTxDone is a benign, confirmed rollback — not an unverified failure")
 	require.NotContains(t, buf.String(), "rollback failed",
 		"a benign ErrTxDone must not warn about unverified atomicity")
@@ -52,7 +52,7 @@ func TestRollbackTx_CleanRollbackIsConfirmedAndSilent(t *testing.T) {
 	require.NoError(t, err)
 	defer cancel()
 
-	require.NoError(t, s.rollbackTx(tx, errors.Op("qsoservice.testRollback")), // fresh tx → clean
+	require.NoError(t, s.rollbackTx(tx, errors.Op("qsoservice.testRollback"), s.DB.ReserveLive()), // fresh tx → clean
 		"a clean rollback is confirmed → nil")
 	require.NotContains(t, buf.String(), "rollback failed",
 		"a clean rollback must stay silent — only an UNVERIFIED rollback is worth a line")

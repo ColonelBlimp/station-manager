@@ -16,6 +16,7 @@ import (
 	"github.com/ColonelBlimp/station-manager/internal/database/sqlite"
 	"github.com/ColonelBlimp/station-manager/internal/enums/source"
 	"github.com/ColonelBlimp/station-manager/internal/events"
+	"github.com/ColonelBlimp/station-manager/internal/livestate"
 	"github.com/ColonelBlimp/station-manager/internal/logging"
 	"github.com/ColonelBlimp/station-manager/internal/types"
 	"github.com/ColonelBlimp/station-manager/internal/utils"
@@ -619,10 +620,24 @@ func TestMembership_NoSessionStateRefusesAContact(t *testing.T) {
 // (failTheStep). The caller gets an error that is not a refusal, and nothing
 // reports the contact as logged. The same record, sent again once the file
 // can be written, is stored and joins: the failure left nothing of it behind.
+// The live state (W-0033 slice 2, step 3, group 3a; codex-428): the failed
+// transaction's rollback is confirmed, so it moves nothing although its queue
+// row was written; the stored retry moves once.
 func TestMembership_AFailedStepRollsBackTheContact(t *testing.T) {
 	b := newMemberBed(t)
 	st := b.open(memLifeA)
 	b.live(b.x)
+	tracker := livestate.New()
+	b.s.DB.SetLiveState(tracker)
+	liveGen := func() uint64 {
+		t.Helper()
+		g, ok := tracker.Read().Generation()
+		if !ok {
+			t.Fatal("the live-state reading is unresolved; want it resolved")
+		}
+		return g
+	}
+	liveBefore := liveGen()
 	notified := 0
 	b.s.SetCommitNotifier(func() { notified++ })
 	ch, cancel := b.s.Hub.Subscribe()
@@ -649,6 +664,9 @@ func TestMembership_AFailedStepRollsBackTheContact(t *testing.T) {
 	if n, told := drainStored(ch), b.told(); n != 0 || notified != 0 || len(told) != 0 {
 		t.Fatalf("a contact that was not stored was reported: %d qso.stored, %d commit notices, changes %v", n, notified, told)
 	}
+	if g := liveGen(); g != liveBefore {
+		t.Fatalf("after the rolled-back contact the live generation is %d; want %d: a confirmed rollback moves nothing", g, liveBefore)
+	}
 
 	// The same record again, once the file can be written. Stored, not a
 	// duplicate of anything the failure left; a member; and reported once.
@@ -662,6 +680,9 @@ func TestMembership_AFailedStepRollsBackTheContact(t *testing.T) {
 	}
 	if n := drainStored(ch); n != 1 || notified != 1 {
 		t.Fatalf("the stored contact was reported by %d qso.stored and %d commit notices; want one of each", n, notified)
+	}
+	if g := liveGen(); g != liveBefore+1 {
+		t.Fatalf("after the stored retry the live generation is %d; want %d: the contact moves it once", g, liveBefore+1)
 	}
 }
 

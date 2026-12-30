@@ -64,6 +64,10 @@ func (s *Service) EnqueueStampSync(ctx context.Context, qsoIDs []int64) (int, er
 		return 0, nil
 	}
 
+	// The write's place in the live-state order, taken before its transaction (W-0033
+	// slice 2, step 3, group 3); End resolves any path that does not.
+	live := s.DB.ReserveLive()
+	defer live.End()
 	tx, cancel, err := s.DB.BeginTxContext(ctx)
 	if err != nil {
 		return 0, errors.New(op).WithErr(err).WithMsg("begin transaction")
@@ -73,12 +77,12 @@ func (s *Service) EnqueueStampSync(ctx context.Context, qsoIDs []int64) (int, er
 	n := 0
 	for _, tg := range targets {
 		if err = s.DB.InsertQsoUploadTx(ctx, tx, tg.qsoID, action.Update, tg.fc.Name, tg.fc.Type, origin.StampSync); err != nil {
-			s.rollbackTx(tx, op)
+			s.rollbackTx(tx, op, live)
 			return 0, errors.New(op).WithErr(err).WithMsg("insert mirror upload-queue row")
 		}
 		n++
 	}
-	if err = tx.Commit(); err != nil {
+	if err = live.CommitTx(tx, true); err != nil {
 		return 0, errors.New(op).WithErr(err).WithMsg("commit transaction")
 	}
 

@@ -174,8 +174,11 @@ type daemon struct {
 // It first hands the process's one live-state tracker to the config service (W-0033 slice 2, step
 // 3, group 2), before this build starts: every build of the process shares it, so a config save
 // between two builds, such as a fallback's activation-failure record, counts for the survivor.
+// It hands the same tracker to this build's log database (group 3), whose writes to contacts and
+// upload rows count from the build's first write.
 func (d *daemon) registerLifecycle(c *iocdi.Container) (*orchestrator.Orchestrator, error) {
 	d.cfgSvc.SetLiveState(d.live)
+	d.db.SetLiveState(d.live)
 	if err := registerLifecycleNodes(c); err != nil {
 		return nil, err
 	}
