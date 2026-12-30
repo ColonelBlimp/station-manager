@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/mail"
 	"net/netip"
@@ -818,7 +819,9 @@ type fsFile interface {
 // helper alone — not a general abstraction.
 type fsOps interface {
 	Stat(name string) (os.FileInfo, error)
-	ReadFile(name string) ([]byte, error)
+	// ReadPrefix reads at most n bytes of the named file: enough to tell whether it holds given
+	// bytes, without reading a file of any size into memory.
+	ReadPrefix(name string, n int64) ([]byte, error)
 	CreateTemp(dir, pattern string) (fsFile, error)
 	Rename(oldpath, newpath string) error
 	SyncDir(dir string) error
@@ -831,10 +834,18 @@ type fsOps interface {
 type osFS struct{}
 
 func (osFS) Stat(name string) (os.FileInfo, error)          { return os.Stat(name) }
-func (osFS) ReadFile(name string) ([]byte, error)           { return os.ReadFile(name) }
 func (osFS) CreateTemp(dir, pattern string) (fsFile, error) { return os.CreateTemp(dir, pattern) }
 func (osFS) Rename(oldpath, newpath string) error           { return os.Rename(oldpath, newpath) }
 func (osFS) Remove(name string) error                       { return os.Remove(name) }
+
+func (osFS) ReadPrefix(name string, n int64) ([]byte, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }() // read-only: a close error loses nothing
+	return io.ReadAll(io.LimitReader(f, n))
+}
 
 func (osFS) SyncDir(dir string) error {
 	d, err := os.Open(dir)

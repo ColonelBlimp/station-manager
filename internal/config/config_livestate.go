@@ -115,6 +115,6 @@ func (s *Service) persistLocked(next Config) (Durability, error) {
 // fileHolds reports whether the file at path holds exactly data. A file that cannot be read does
 // not.
 func fileHolds(fs fsOps, path string, data []byte) bool {
-	old, err := fs.ReadFile(path)
+	old, err := fs.ReadPrefix(path, int64(len(data))+1)
 	return err == nil && bytes.Equal(old, data)
 }

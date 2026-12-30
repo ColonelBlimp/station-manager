@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,10 +42,11 @@ type liveFS struct {
 	real        fsOps
 	hook        func(step string)
 	failAt      string
-	readErr     error // ReadFile's answer, for a file that cannot be read
+	readErr     error // ReadPrefix's answer, for a file that cannot be read
 	tempStatErr error // Stat's answer for a temp file, for a rename whose outcome is unknown
 	mu          sync.Mutex
 	reads       int
+	largestRead int // the most bytes one ReadPrefix returned
 }
 
 func (f *liveFS) at(step string) {
@@ -67,7 +69,7 @@ func (f *liveFS) Stat(name string) (os.FileInfo, error) {
 	return f.real.Stat(name)
 }
 
-func (f *liveFS) ReadFile(name string) ([]byte, error) {
+func (f *liveFS) ReadPrefix(name string, n int64) ([]byte, error) {
 	f.mu.Lock()
 	f.reads++
 	f.mu.Unlock()
@@ -75,7 +77,11 @@ func (f *liveFS) ReadFile(name string) ([]byte, error) {
 	if f.readErr != nil {
 		return nil, f.readErr
 	}
-	return f.real.ReadFile(name)
+	b, err := f.real.ReadPrefix(name, n)
+	f.mu.Lock()
+	f.largestRead = max(f.largestRead, len(b))
+	f.mu.Unlock()
+	return b, err
 }
 
 func (f *liveFS) readCount() int {
@@ -523,4 +529,50 @@ func TestLiveState_LS7_UnreadableFilesAndNoTracker(t *testing.T) {
 		require.Panics(t, func() { _, _ = svc.Update(touch) })
 		require.Equal(t, old+"x", svc.Snapshot().UserAgent, "a known replacement is published before the panic continues")
 	})
+}
+
+// The comparison before a save reads at most one byte more than the save writes, so a config.json
+// replaced by a file of any size cannot make a save read it into memory under the lock (the
+// clean-room review of 06f166a8). The bytes the process read show what the read consumed, which
+// the slice it returned cannot: a whole read cut down to a prefix returns the same slice
+// (codex-423). A longer file still differs, so the save moves once.
+func TestLiveState_LS8_TheComparisonReadsABoundedPrefix(t *testing.T) {
+	fs := &liveFS{real: osFS{}}
+	svc, tr := liveService(t, fs)
+	g := liveGen(t, tr)
+	data, err := os.ReadFile(svc.Path)
+	require.NoError(t, err)
+	// A sparse tail makes the file far larger than any save, without using the disk space.
+	require.NoError(t, os.Truncate(svc.Path, 64<<20))
+
+	before := processBytesRead(t)
+	_, err = svc.Update(liveNoop)
+	consumed := processBytesRead(t) - before
+	require.NoError(t, err)
+	require.Less(t, consumed, int64(1<<20), "the save read a short prefix of the 64 MiB file, not the file")
+	fs.mu.Lock()
+	largest := fs.largestRead
+	fs.mu.Unlock()
+	require.LessOrEqual(t, largest, len(data)+1, "the comparison reads at most one byte more than the save writes")
+	require.Equal(t, g+1, liveGen(t, tr), "a longer file is a change: the save moves once")
+	after, err := os.ReadFile(svc.Path)
+	require.NoError(t, err)
+	require.Equal(t, data, after, "the save replaced the long file")
+}
+
+// processBytesRead is how many bytes this process has read through read system calls: rchar in
+// Linux's /proc/self/io, summed over all its threads. The hosted runner is Linux.
+func processBytesRead(t *testing.T) int64 {
+	t.Helper()
+	b, err := os.ReadFile("/proc/self/io")
+	require.NoError(t, err, "measuring what a read consumed needs Linux's /proc/self/io")
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "rchar: "); ok {
+			n, err := strconv.ParseInt(v, 10, 64)
+			require.NoError(t, err)
+			return n
+		}
+	}
+	t.Fatal("/proc/self/io has no rchar line")
+	return 0
 }

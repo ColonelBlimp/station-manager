@@ -1144,6 +1144,8 @@ continues. The package's private file interface gains `ReadFile`. Tests:
 `TestLifecycle_ASettingsSaveMovesTheDaemonsLiveState` and
 `TestLifecycle_AFallbackKeepsOneLiveStateAcrossItsBuilds`. The test builder shares one tracker
 across a `startGenerations` call, as `run()` does.
+The commit's clean-room review found the comparison read the whole file under the lock. It now
+reads at most one byte more than the save writes (`ReadPrefix`; LS8; claude-883).
 
 **Outcome:** a program of the operator's own user can ask the running daemon, without changing
 anything, for what only the daemon knows about whether the station is quiet. From two answers alone

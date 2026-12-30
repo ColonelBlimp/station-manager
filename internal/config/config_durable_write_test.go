@@ -41,11 +41,11 @@ func (s *stepFS) log() []string {
 
 func (s *stepFS) Stat(name string) (os.FileInfo, error) { return s.real.Stat(name) }
 
-func (s *stepFS) ReadFile(name string) ([]byte, error) {
+func (s *stepFS) ReadPrefix(name string, n int64) ([]byte, error) {
 	if err := s.note("read"); err != nil {
 		return nil, err
 	}
-	return s.real.ReadFile(name)
+	return s.real.ReadPrefix(name, n)
 }
 
 func (s *stepFS) CreateTemp(dir, pattern string) (fsFile, error) {
